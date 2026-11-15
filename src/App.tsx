@@ -166,6 +166,23 @@ function App() {
     }
   }, []);
 
+  // Helper to preserve local guests if remote has none
+  const mergeRoundsWithLocalGuests = (remoteList: Round[], localList: Round[]): Round[] => {
+    return remoteList.map(remote => {
+      const local = localList.find(l => l.id === remote.id);
+      if (!local) return remote;
+      const hasRemoteGuests = remote.guests && Array.isArray(remote.guests) && remote.guests.length > 0;
+      const hasLocalGuests = local.guests && Array.isArray(local.guests) && local.guests.length > 0;
+      if (!hasRemoteGuests && hasLocalGuests) {
+        return {
+          ...remote,
+          guests: local.guests,
+        };
+      }
+      return remote;
+    });
+  };
+
   // Sync with Google Sheets on mount
   useEffect(() => {
     const syncWithCloud = async () => {
@@ -187,17 +204,19 @@ function App() {
           } catch (e) { console.error(e); }
         }
 
+        const mergedRemote = mergeRoundsWithLocalGuests(remoteRounds, localRounds);
+
         // Find rounds that are in local but NOT in remote
         const localOnly = localRounds.filter(local => !remoteRounds.some(remote => remote.id === local.id));
 
         if (localOnly.length > 0) {
           // Conflict found! Ask user what to do.
-          setPendingRemoteRounds(remoteRounds);
+          setPendingRemoteRounds(mergedRemote);
           setUnsavedLocalRoundsCount(localOnly.length);
           setSyncConflictModalOpen(true);
         } else {
-          // No conflict, safe to overwrite
-          setRounds(remoteRounds);
+          // No conflict, safe to overwrite with merged guests
+          setRounds(mergedRemote);
         }
 
       } catch (error) {
@@ -223,8 +242,9 @@ function App() {
       }));
     } catch { /* ignore invalid local storage */ }
 
+    const mergedRemote = mergeRoundsWithLocalGuests(pendingRemoteRounds, localRounds);
     const localOnly = localRounds.filter(local => !pendingRemoteRounds.some(remote => remote.id === local.id));
-    const merged = [...pendingRemoteRounds, ...localOnly];
+    const merged = [...mergedRemote, ...localOnly];
 
     // Sort by date desc
     merged.sort((a, b) => b.date.getTime() - a.date.getTime());
