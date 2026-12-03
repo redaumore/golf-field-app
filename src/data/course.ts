@@ -100,6 +100,31 @@ export const COURSES_DATA: Course[] = [
             { number: 17, par: 3, distance: 0, handicap: 16, greenCenter: { latitude: 0, longitude: 0 }, teeLocation: { latitude: 0, longitude: 0 } },
             { number: 18, par: 4, distance: 0, handicap: 18, greenCenter: { latitude: 0, longitude: 0 }, teeLocation: { latitude: 0, longitude: 0 } }
         ]
+    },
+    {
+        id: "5",
+        course_name: "El Sosiego Country Golf",
+        par: 72,
+        holes: [
+            { number: 1, par: 4, distance: 357 },
+            { number: 2, par: 4, distance: 334 },
+            { number: 3, par: 4, distance: 307 },
+            { number: 4, par: 3, distance: 107 },
+            { number: 5, par: 4, distance: 311 },
+            { number: 6, par: 4, distance: 313 },
+            { number: 7, par: 5, distance: 478 },
+            { number: 8, par: 5, distance: 442 },
+            { number: 9, par: 3, distance: 122 },
+            { number: 10, par: 5, distance: 399 },
+            { number: 11, par: 4, distance: 341 },
+            { number: 12, par: 4, distance: 347 },
+            { number: 13, par: 4, distance: 355 },
+            { number: 14, par: 3, distance: 120 },
+            { number: 15, par: 5, distance: 433 },
+            { number: 16, par: 4, distance: 331 },
+            { number: 17, par: 3, distance: 141 },
+            { number: 18, par: 4, distance: 355 }
+        ]
     }
 ];
 

@@ -126,6 +126,21 @@ describe('COURSES_DATA integrity', () => {
     });
   });
 
+  describe('El Sosiego Country Golf (Course 5)', () => {
+    const course = getCourseById("5");
+
+    it('contains the provided 18-hole par sequence and total par', () => {
+      const expectedPars = [4, 4, 4, 3, 4, 4, 5, 5, 3, 5, 4, 4, 4, 3, 5, 4, 3, 4];
+      const expectedDistances = [357, 334, 307, 107, 311, 313, 478, 442, 122, 399, 341, 347, 355, 120, 433, 331, 141, 355];
+
+      expect(course.course_name).toBe("El Sosiego Country Golf");
+      expect(course.holes).toHaveLength(18);
+      expect(course.holes.map(hole => hole.par)).toEqual(expectedPars);
+      expect(course.holes.map(hole => hole.distance)).toEqual(expectedDistances);
+      expect(course.par).toBe(72);
+    });
+  });
+
   describe('COURSE_DATA backwards compatibility alias', () => {
     it('aliases Cabeza de Caballo holes', () => {
       expect(COURSE_DATA).toHaveLength(18);

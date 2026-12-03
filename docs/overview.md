@@ -42,7 +42,7 @@ src/
 ├── contexts/            # React Contexts
 │   └── ThemeContext.tsx       # Handles data-theme switching
 ├── data/                # Static assets & structures
-│   └── course.ts              # Hardcoded 18-hole golf course (Lomas Athletic Club area coordinates)
+│   └── course.ts              # Static data for multiple 18-hole golf courses; coordinates where available
 ├── services/            # API integration layer
 │   └── googleSheetsService.ts # GET and POST sync client for Google Apps Script Web App
 └── utils/               # Math & coordinates helper functions
