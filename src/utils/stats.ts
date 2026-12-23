@@ -6,6 +6,18 @@ export interface ClubDistance {
     distance: number;
 }
 
+export interface ClubRoundStats {
+    club: string;
+    shotsCount: number;
+    maxDistance: number;
+    avgDistance: number;
+}
+
+export interface ValidShotsSummary {
+    validShots: number;
+    totalNonPuttShots: number;
+}
+
 function getCourseForRound(round: Round, fallbackCourse?: Hole[]): Hole[] {
     if (round.courseId) {
         return getCourseById(round.courseId).holes;
@@ -30,10 +42,10 @@ function hasUsableAccuracy(shot: ShotDetail): boolean {
 export const MAX_CLUB_DISTANCE = 290;
 
 // A shot counts toward club distance stats only when all of these hold:
-// a real club (not LostBall), marked STATS, has a distance, within the plausible
-// max, and its GPS accuracy is known and within threshold.
+// a real club (not LostBall or Putter), marked STATS, has a distance, within
+// the plausible max, and its GPS accuracy is known and within threshold.
 function isDistanceStatShot(shot: ShotDetail): shot is ShotDetail & { distance: number } {
-    if (shot.club === 'LostBall') return false;
+    if (shot.club === 'LostBall' || shot.club === 'Pt') return false;
     if (shot.isRepresentative !== true) return false;
     if (shot.distance == null) return false;
     if (shot.distance > MAX_CLUB_DISTANCE) return false;
@@ -76,6 +88,61 @@ export function maxDistanceByClub(scores: Record<number, HoleScore>): ClubDistan
     return Array.from(maxByClub.entries())
         .map(([club, distance]) => ({ club, distance: Math.round(distance) }))
         .sort((a, b) => b.distance - a.distance);
+}
+
+// Per-club distance statistics (shot count, max distance, avg distance in yards)
+// for a single round, counting only shots eligible for distance stats.
+export function clubDistanceStatsByRound(scores: Record<number, HoleScore>): ClubRoundStats[] {
+    const byClub = new Map<string, { count: number; sum: number; max: number }>();
+
+    Object.values(scores).forEach(score => {
+        const details = score.approachShotsDetails || [];
+        details.forEach(shot => {
+            if (!isDistanceStatShot(shot)) return;
+
+            const current = byClub.get(shot.club);
+            if (!current) {
+                byClub.set(shot.club, { count: 1, sum: shot.distance, max: shot.distance });
+            } else {
+                current.count += 1;
+                current.sum += shot.distance;
+                if (shot.distance > current.max) {
+                    current.max = shot.distance;
+                }
+            }
+        });
+    });
+
+    return Array.from(byClub.entries())
+        .map(([club, entry]) => ({
+            club,
+            shotsCount: entry.count,
+            maxDistance: Math.round(entry.max),
+            avgDistance: Math.round(entry.sum / entry.count),
+        }))
+        .sort((a, b) =>
+            b.maxDistance - a.maxDistance ||
+            b.avgDistance - a.avgDistance ||
+            a.club.localeCompare(b.club)
+        );
+}
+
+// Count of valid stat-eligible shots vs total non-putt strokes in a round.
+export function validShotsSummary(scores: Record<number, HoleScore>): ValidShotsSummary {
+    let validShots = 0;
+    let totalNonPuttShots = 0;
+
+    Object.values(scores).forEach(score => {
+        totalNonPuttShots += score.approachShots || 0;
+        const details = score.approachShotsDetails || [];
+        details.forEach(shot => {
+            if (isDistanceStatShot(shot)) {
+                validShots += 1;
+            }
+        });
+    });
+
+    return { validShots, totalNonPuttShots };
 }
 
 // Most recent `window` rounds, newest first.

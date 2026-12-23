@@ -3,7 +3,7 @@ import type { Hole, HoleScore, GuestPlayer } from '../types';
 import { ArrowLeft, Menu, Users, User, Edit2, MapPin } from 'lucide-react';
 import { APP_VERSION } from '../constants/version';
 import { calculateRelativeScore, calculateScoreDistribution, getHoleBreakdown } from '../utils/score';
-import { countLostBalls, maxDistanceByClub } from '../utils/stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary } from '../utils/stats';
 
 
 interface ScorecardProps {
@@ -15,6 +15,7 @@ interface ScorecardProps {
     onEditHole?: (holeNumber: number) => void;
     courseName?: string;
     activeHoleNumber?: number;
+    isRoundFinished?: boolean;
 }
 
 export const Scorecard: React.FC<ScorecardProps> = ({
@@ -26,6 +27,7 @@ export const Scorecard: React.FC<ScorecardProps> = ({
     onEditHole,
     courseName,
     activeHoleNumber,
+    isRoundFinished = false,
 }) => {
     const [expandedHole, setExpandedHole] = useState<number | null>(null);
     const [selectedPlayerId, setSelectedPlayerId] = useState<string>('main');
@@ -51,6 +53,8 @@ export const Scorecard: React.FC<ScorecardProps> = ({
 
     const lostBalls = countLostBalls(scores);
     const clubDistances = maxDistanceByClub(scores);
+    const clubStats = clubDistanceStatsByRound(scores);
+    const shotValidity = validShotsSummary(scores);
 
     const statItems = [
         { label: 'Eagles/Mejor', count: scoreDistribution.eaglesOrBetter, colorClass: 'bg-amber-500', textClass: 'text-amber-600 dark:text-amber-400' },
@@ -273,25 +277,83 @@ export const Scorecard: React.FC<ScorecardProps> = ({
                             <span className="text-2xl font-black theme-text-primary">{lostBalls}</span>
                         </div>
 
-                        <div className="text-xs font-bold uppercase tracking-wider theme-text-secondary mb-2">
-                            Mayor distancia por palo
-                        </div>
-                        {clubDistances.length === 0 ? (
-                            <div className="text-xs theme-text-tertiary italic">
-                                Sin datos de distancia aún
-                            </div>
-                        ) : (
-                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                                {clubDistances.map((item) => (
-                                    <div
-                                        key={item.club}
-                                        className="flex flex-col items-center justify-center p-2 rounded-xl border theme-border theme-bg-primary hover:scale-[1.02] shadow-sm hover:shadow-md transition-all duration-200"
-                                    >
-                                        <span className="text-xs font-black theme-text-primary">{item.club}</span>
-                                        <span className="text-xs font-semibold theme-text-secondary font-mono">{item.distance}y</span>
+                        {isRoundFinished ? (
+                            <>
+                                <div className="flex items-center justify-between p-3 rounded-xl border theme-border mb-4 theme-bg-primary shadow-sm">
+                                    <span className="text-sm font-semibold theme-text-secondary">Golpes válidos (sin putts)</span>
+                                    <span className="text-xl font-black theme-text-primary font-mono">
+                                        {shotValidity.validShots} / {shotValidity.totalNonPuttShots}
+                                    </span>
+                                </div>
+
+                                <div id="club-stats-caption" className="text-xs font-bold uppercase tracking-wider theme-text-secondary mb-2">
+                                    Estadísticas por palo
+                                </div>
+                                {clubStats.length === 0 ? (
+                                    <div className="text-xs theme-text-tertiary italic">
+                                        Sin datos de distancia aún
                                     </div>
-                                ))}
-                            </div>
+                                ) : (
+                                    <div
+                                        tabIndex={0}
+                                        role="region"
+                                        aria-labelledby="club-stats-caption"
+                                        className="overflow-x-auto rounded-xl border theme-border theme-bg-primary shadow-sm"
+                                    >
+                                        <table className="w-full text-left border-collapse text-xs">
+                                            <thead>
+                                                <tr className="border-b theme-border theme-bg-secondary text-[10px] font-bold uppercase tracking-wider theme-text-tertiary">
+                                                    <th scope="col" className="py-2 px-3">Palo</th>
+                                                    <th scope="col" className="py-2 px-2 text-center">Golpes</th>
+                                                    <th scope="col" className="py-2 px-2 text-right">Prom.</th>
+                                                    <th scope="col" className="py-2 px-3 text-right">Máx.</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y theme-border">
+                                                {clubStats.map((item) => (
+                                                    <tr key={item.club}>
+                                                        <th scope="row" className="py-2 px-3 font-black theme-text-primary">
+                                                            {item.club}
+                                                        </th>
+                                                        <td className="py-2 px-2 text-center font-mono font-semibold theme-text-secondary">
+                                                            {item.shotsCount}
+                                                        </td>
+                                                        <td className="py-2 px-2 text-right font-mono font-semibold theme-text-secondary">
+                                                            {item.avgDistance}y
+                                                        </td>
+                                                        <td className="py-2 px-3 text-right font-mono font-bold theme-text-primary">
+                                                            {item.maxDistance}y
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                <div className="text-xs font-bold uppercase tracking-wider theme-text-secondary mb-2">
+                                    Mayor distancia por palo
+                                </div>
+                                {clubDistances.length === 0 ? (
+                                    <div className="text-xs theme-text-tertiary italic">
+                                        Sin datos de distancia aún
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                                        {clubDistances.map((item) => (
+                                            <div
+                                                key={item.club}
+                                                className="flex flex-col items-center justify-center p-2 rounded-xl border theme-border theme-bg-primary hover:scale-[1.02] shadow-sm hover:shadow-md transition-all duration-200"
+                                            >
+                                                <span className="text-xs font-black theme-text-primary">{item.club}</span>
+                                                <span className="text-xs font-semibold theme-text-secondary font-mono">{item.distance}y</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </>
                         )}
                     </div>
                 )}

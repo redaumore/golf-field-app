@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countLostBalls, maxDistanceByClub, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, historicalMaxDistanceByClub } from '../stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, historicalMaxDistanceByClub } from '../stats';
 import { COURSE_DATA } from '../../data/course';
 import type { HoleScore, Round, ShotDetail } from '../../types';
 
@@ -576,5 +576,80 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     expect(result).toEqual([
       { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1 },
     ]);
+  });
+});
+
+describe('clubDistanceStatsByRound', () => {
+  it('returns empty array for empty scores', () => {
+    expect(clubDistanceStatsByRound({})).toEqual([]);
+  });
+
+  it('computes shotsCount, maxDistance, and avgDistance per club for valid stat shots', () => {
+    const scores: Record<number, HoleScore> = {
+      1: {
+        holeNumber: 1,
+        approachShots: 5,
+        putts: 2,
+        approachShotsDetails: [
+          makeShot('7i', 140, true),
+          makeShot('7i', 150, true),
+          makeShot('7i', 90, false), // not representative -> excluded
+          makeShot('LostBall', 100, true), // LostBall -> excluded
+          makeShot('Pt', 10, true), // Putter -> excluded
+        ],
+      },
+      2: {
+        holeNumber: 2,
+        approachShots: 3,
+        putts: 1,
+        approachShotsDetails: [
+          makeShot('Dr', 240, true),
+          makeShot('7i', 146, true),
+        ],
+      },
+    };
+
+    expect(clubDistanceStatsByRound(scores)).toEqual([
+      { club: 'Dr', shotsCount: 1, maxDistance: 240, avgDistance: 240 },
+      { club: '7i', shotsCount: 3, maxDistance: 150, avgDistance: 145 },
+    ]);
+  });
+});
+
+describe('validShotsSummary', () => {
+  it('returns zeros for empty scores', () => {
+    expect(validShotsSummary({})).toEqual({ validShots: 0, totalNonPuttShots: 0 });
+  });
+
+  it('counts valid stat shots against total approachShots (excluding putts)', () => {
+    const scores: Record<number, HoleScore> = {
+      1: {
+        holeNumber: 1,
+        approachShots: 4,
+        putts: 2,
+        approachShotsDetails: [
+          makeShot('Dr', 230, true),
+          makeShot('7i', 145, true),
+          makeShot('Pw', 80, false),
+          makeShot('LostBall'),
+          makeShot('Pt'),
+          makeShot('Pt'),
+        ],
+      },
+      2: {
+        holeNumber: 2,
+        approachShots: 2,
+        putts: 3,
+        approachShotsDetails: [
+          makeShot('5i', 175, true),
+          { ...makeShot('Pw', 95, true), location: { latitude: -34.5, longitude: -58.5, accuracy: 50 } }, // bad accuracy
+        ],
+      },
+    };
+
+    expect(validShotsSummary(scores)).toEqual({
+      validShots: 3,
+      totalNonPuttShots: 6,
+    });
   });
 });

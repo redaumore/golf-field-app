@@ -7,7 +7,9 @@ import { RoundsManager } from './components/RoundsManager';
 import { ConfirmModal } from './components/ConfirmModal';
 import { InfoModal } from './components/InfoModal';
 import { StartingHoleModal } from './components/StartingHoleModal';
-import { saveRoundToGoogleSheets, fetchRoundsFromGoogleSheets, deleteRoundFromGoogleSheets } from './services/googleSheetsService';
+import { fetchRoundsFromGoogleSheets } from './services/googleSheetsService';
+import { db } from './db/database';
+import { backupToGoogleDrive, hasActiveDriveSession, isGoogleDriveConfigured } from './services/googleDriveService';
 import { calculateDistance } from './utils/geo';
 import { calculateRelativeScore } from './utils/score';
 import { AppMenu } from './components/AppMenu';
@@ -120,7 +122,7 @@ function App() {
   // State for sync conflict handling
   const [syncConflictModalOpen, setSyncConflictModalOpen] = useState(false);
   const [pendingRemoteRounds, setPendingRemoteRounds] = useState<Round[]>([]);
-  const [unsavedLocalRoundsCount, setUnsavedLocalRoundsCount] = useState(0);
+  const [unsavedLocalRoundsCount] = useState(0);
 
   // Splash timeout
   useEffect(() => {
@@ -183,52 +185,59 @@ function App() {
     });
   };
 
-  // Sync with Google Sheets on mount
+  // Load rounds from SQLite on mount (with one-time migration from Google Sheets / localStorage)
   useEffect(() => {
-    const syncWithCloud = async () => {
+    const loadFromSqlite = async () => {
       setIsLoading(true);
       try {
-        const remoteRounds = await fetchRoundsFromGoogleSheets();
+        await db.init();
+        let sqliteRounds = await db.getRounds();
+        const migrated = await db.getMeta('sheets_migrated');
 
-        // Read directly from localStorage to check for unsaved rounds
-        const savedRoundsStr = localStorage.getItem(STORAGE_KEY);
-        let localRounds: Round[] = [];
-        if (savedRoundsStr) {
-          try {
-            const parsed = JSON.parse(savedRoundsStr);
-            localRounds = parsed.map((r: Round) => ({
-              ...r,
-              courseId: r.courseId || DEFAULT_COURSE_ID,
-              date: new Date(r.date),
-            }));
-          } catch (e) { console.error(e); }
+        if (migrated !== 'true' && sqliteRounds.length === 0) {
+          // One-time migration from localStorage + Google Sheets
+          const savedRoundsStr = localStorage.getItem(STORAGE_KEY);
+          let localRounds: Round[] = [];
+          if (savedRoundsStr) {
+            try {
+              const parsed = JSON.parse(savedRoundsStr);
+              localRounds = parsed.map((r: Round) => ({
+                ...r,
+                courseId: r.courseId || DEFAULT_COURSE_ID,
+                date: new Date(r.date),
+              }));
+            } catch (e) { console.error(e); }
+          }
+
+          let remoteRounds: Round[] = [];
+          if (navigator.onLine) {
+            try {
+              remoteRounds = await fetchRoundsFromGoogleSheets();
+            } catch (e) {
+              console.warn('Could not fetch from Google Sheets during migration:', e);
+            }
+          }
+
+          const merged = mergeRoundsWithLocalGuests(remoteRounds, localRounds);
+          const localOnly = localRounds.filter(local => !remoteRounds.some(remote => remote.id === local.id));
+          const allToMigrate = [...merged, ...localOnly];
+
+          for (const round of allToMigrate) {
+            await db.saveRound(round);
+          }
+          await db.setMeta('sheets_migrated', 'true');
+          sqliteRounds = await db.getRounds();
         }
 
-        const mergedRemote = mergeRoundsWithLocalGuests(remoteRounds, localRounds);
-
-        // Find rounds that are in local but NOT in remote
-        const localOnly = localRounds.filter(local => !remoteRounds.some(remote => remote.id === local.id));
-
-        if (localOnly.length > 0) {
-          // Conflict found! Ask user what to do.
-          setPendingRemoteRounds(mergedRemote);
-          setUnsavedLocalRoundsCount(localOnly.length);
-          setSyncConflictModalOpen(true);
-        } else {
-          // No conflict, safe to overwrite with merged guests
-          setRounds(mergedRemote);
-        }
-
+        setRounds(sqliteRounds);
       } catch (error) {
-        console.error('Failed to sync rounds:', error);
+        console.error('Failed to load rounds from SQLite:', error);
       } finally {
         setIsLoading(false);
       }
     };
 
-    if (navigator.onLine) {
-      syncWithCloud();
-    }
+    loadFromSqlite();
   }, []);
 
   const handleKeepLocalRounds = () => {
@@ -378,12 +387,12 @@ function App() {
     }
 
     try {
-      await deleteRoundFromGoogleSheets(roundId);
+      await db.deleteRound(roundId);
     } catch (error) {
-      console.error('Failed to delete round from cloud:', error);
+      console.error('Failed to delete round from SQLite:', error);
       showInfo(
         'Delete Failed',
-        'Could not delete round from Google Sheets. It might reappear on next sync.',
+        'Could not delete round from local database.',
         'error'
       );
     }
@@ -397,11 +406,15 @@ function App() {
     if (roundToSave) {
       const finishedRound = { ...roundToSave, isFinished: true };
       try {
-        await saveRoundToGoogleSheets(finishedRound);
-        showInfo('Saved Successfully', 'Round has been saved to Google Sheets.', 'success');
+        await db.saveRound(finishedRound);
+        if (navigator.onLine && isGoogleDriveConfigured() && hasActiveDriveSession()) {
+          const bytes = await db.exportDatabase();
+          await backupToGoogleDrive(bytes, false);
+        }
+        showInfo('Saved Successfully', 'Round saved locally in SQLite.', 'success');
       } catch (error) {
-        console.error('Error saving to Google Sheets:', error);
-        showInfo('Save Failed', 'Error saving to Google Sheets, but it was saved locally.', 'error');
+        console.error('Error saving round:', error);
+        showInfo('Save Failed', 'Error saving round to local database.', 'error');
       }
     }
 
@@ -678,11 +691,11 @@ function App() {
             if (round) {
               const roundToSave = { ...round, isFinished: true };
               try {
-                await saveRoundToGoogleSheets(roundToSave);
-                showInfo('Sync Successful', 'Round synced to cloud.', 'success');
+                await db.saveRound(roundToSave);
+                showInfo('Saved', 'Round saved to local SQLite database.', 'success');
               } catch (error) {
-                console.error('Sync failed', error);
-                showInfo('Sync Failed', 'Failed to sync round. Please try again.', 'error');
+                console.error('Save failed', error);
+                showInfo('Save Failed', 'Failed to save round.', 'error');
               }
             }
           }}
@@ -724,6 +737,7 @@ function App() {
           onEditHole={handleEditHole}
           courseName={currentCourse.course_name}
           activeHoleNumber={!isCurrentRoundComplete ? currentHole.number : undefined}
+          isRoundFinished={isCurrentRoundComplete}
         />
       ) : view === 'profile' ? (
         <Profile
