@@ -1,9 +1,15 @@
-import React from 'react';
-import { ArrowLeft, Menu } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowLeft, Menu, CloudUpload, CloudDownload } from 'lucide-react';
 import { APP_VERSION } from '../constants/version';
 import type { HandicapBreakdown, HistoricalClubDistance, LostBallsAverage } from '../utils/stats';
 import type { GolfClub } from '../types';
 import { BagManager } from './BagManager';
+import { db } from '../db/database';
+import {
+    backupToGoogleDrive,
+    isGoogleDriveConfigured,
+    restoreFromGoogleDrive,
+} from '../services/googleDriveService';
 
 interface ProfileProps {
     playerName: string;
@@ -21,6 +27,37 @@ interface ProfileProps {
 }
 
 export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsCount, lostBallsAverage, historicalClubDistances, bag, onAddClub, onRemoveClub, onMoveClub, onNameChange, onMenuClick, onBack }) => {
+    const [backupStatus, setBackupStatus] = useState<string | null>(null);
+    const [isBackingUp, setIsBackingUp] = useState(false);
+
+    const handleBackup = async () => {
+        setIsBackingUp(true);
+        setBackupStatus(null);
+        try {
+            const bytes = await db.exportDatabase();
+            const { modifiedTime } = await backupToGoogleDrive(bytes, true);
+            const dateStr = new Date(modifiedTime).toLocaleString('es-AR');
+            setBackupStatus(`Backup guardado: ${dateStr}`);
+        } catch (err) {
+            setBackupStatus(err instanceof Error ? err.message : 'Error al hacer backup');
+        } finally {
+            setIsBackingUp(false);
+        }
+    };
+
+    const handleRestore = async () => {
+        setIsBackingUp(true);
+        setBackupStatus(null);
+        try {
+            const bytes = await restoreFromGoogleDrive();
+            await db.importDatabase(bytes);
+            setBackupStatus('Backup restaurado. Recargando...');
+            window.location.reload();
+        } catch (err) {
+            setBackupStatus(err instanceof Error ? err.message : 'Error al restaurar');
+            setIsBackingUp(false);
+        }
+    };
     const formatHandicap = (handicap: number): string =>
         handicap < 0 ? `+${Math.abs(handicap).toFixed(1)}` : handicap.toFixed(1);
 
@@ -163,6 +200,43 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
                         Rondas completadas
                     </h3>
                     <div className="text-4xl font-black">{roundsCount}</div>
+                </div>
+
+                {/* Backup en Google Drive */}
+                <div className="p-4 theme-card rounded-lg border-2 shadow-sm space-y-3">
+                    <h3 className="text-sm font-bold uppercase tracking-wider theme-text-secondary">
+                        Backup en la nube (Google Drive)
+                    </h3>
+                    {!isGoogleDriveConfigured() ? (
+                        <p className="text-xs theme-text-tertiary">
+                            Configurá <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code> en{' '}
+                            <code className="font-mono">.env</code> para habilitar el backup en Google Drive.
+                        </p>
+                    ) : (
+                        <>
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={handleBackup}
+                                    disabled={isBackingUp}
+                                    className="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 theme-btn-primary rounded-lg font-semibold text-sm disabled:opacity-50"
+                                >
+                                    <CloudUpload size={18} />
+                                    {isBackingUp ? 'Procesando...' : 'Backup ahora'}
+                                </button>
+                                <button
+                                    onClick={handleRestore}
+                                    disabled={isBackingUp}
+                                    className="flex-1 flex items-center justify-center gap-2 py-2.5 px-3 theme-bg-tertiary theme-text-primary rounded-lg font-semibold text-sm border theme-border disabled:opacity-50"
+                                >
+                                    <CloudDownload size={18} />
+                                    Restaurar
+                                </button>
+                            </div>
+                            {backupStatus && (
+                                <p className="text-xs theme-text-secondary">{backupStatus}</p>
+                            )}
+                        </>
+                    )}
                 </div>
             </div>
         </div>
