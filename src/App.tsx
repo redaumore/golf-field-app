@@ -231,6 +231,34 @@ function App() {
           sqliteRounds = await db.getRounds();
         }
 
+        // Load or migrate playerName and bag from SQLite meta table
+        const savedMetaName = await db.getMeta('player_name');
+        if (savedMetaName !== null) {
+          setPlayerName(savedMetaName);
+        } else {
+          const localName = localStorage.getItem(PLAYER_NAME_KEY) || '';
+          if (localName) {
+            await db.setMeta('player_name', localName);
+          }
+        }
+
+        const savedMetaBag = await db.getMeta('bag');
+        if (savedMetaBag !== null) {
+          try {
+            const parsedBag = JSON.parse(savedMetaBag);
+            if (Array.isArray(parsedBag)) {
+              setBag(normalizeBag(parsedBag));
+            }
+          } catch {
+            // Keep default/local bag if invalid JSON
+          }
+        } else {
+          const localBagRaw = localStorage.getItem(BAG_KEY);
+          if (localBagRaw) {
+            await db.setMeta('bag', localBagRaw);
+          }
+        }
+
         hasLoadedSqliteRef.current = true;
         setRounds(sqliteRounds);
       } catch (error) {
@@ -287,14 +315,25 @@ function App() {
     }
   }, [rounds, currentRoundId]);
 
-  // Persist player name to localStorage whenever it changes
+  // Persist player name to localStorage and SQLite meta whenever it changes
   useEffect(() => {
     localStorage.setItem(PLAYER_NAME_KEY, playerName);
+    if (hasLoadedSqliteRef.current) {
+      db.setMeta('player_name', playerName).catch((err) =>
+        console.error('Failed to save player_name to SQLite:', err)
+      );
+    }
   }, [playerName]);
 
-  // Persist bag to localStorage whenever it changes (including empty bag)
+  // Persist bag to localStorage and SQLite meta whenever it changes (including empty bag)
   useEffect(() => {
-    localStorage.setItem(BAG_KEY, JSON.stringify(bag));
+    const serialized = JSON.stringify(bag);
+    localStorage.setItem(BAG_KEY, serialized);
+    if (hasLoadedSqliteRef.current) {
+      db.setMeta('bag', serialized).catch((err) =>
+        console.error('Failed to save bag to SQLite:', err)
+      );
+    }
   }, [bag]);
 
   const handleNameChange = (name: string) => setPlayerName(name);
