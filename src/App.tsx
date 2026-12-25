@@ -772,6 +772,7 @@ function App() {
           onUpdateGuestScore={handleUpdateGuestScore}
           onOpenScorecard={() => setView('scorecard')}
           bagClubs={bag}
+          historicalClubDistances={historicalClubDistances}
           courseName={currentCourse.course_name}
           courseId={currentCourse.id}
           courseHoles={currentCourse.holes}

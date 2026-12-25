@@ -473,3 +473,78 @@ export function historicalMaxDistanceByClub(
         })
         .sort((a, b) => compareClubs(a.club, b.club));
 }
+
+// Minimum distance to the hole (in yards) for club suggestions. Below this
+// threshold, club selection depends more on lie, green contour, and shot shape
+// than raw yardage.
+export const MIN_SUGGESTION_DISTANCE = 60;
+
+export interface ClubSuggestion {
+    club: string;
+    averageDistance: number;
+    shotCount: number;
+}
+
+function isNonFairwayClub(club: string): boolean {
+    const normalized = club.trim().toLowerCase();
+    return (
+        normalized === '1w' ||
+        normalized === 'dr' ||
+        normalized === 'driver' ||
+        normalized === 'pt' ||
+        normalized === 'putter' ||
+        normalized === 'lostball'
+    );
+}
+
+// Suggests the club from `bagClubs` whose recent average distance (from the
+// last `AVG_DISTANCE_WINDOW` rounds across all courses) is closest to
+// `distanceToHole`. Returns null below `MIN_SUGGESTION_DISTANCE` or when no
+// eligible club has a recent average distance. Excludes non-fairway clubs
+// (Driver, Putter, LostBall).
+export function suggestClubForDistance(
+    distanceToHole: number | null | undefined,
+    clubStats: HistoricalClubDistance[],
+    bagClubs: string[]
+): ClubSuggestion | null {
+    if (distanceToHole == null || distanceToHole < MIN_SUGGESTION_DISTANCE) {
+        return null;
+    }
+
+    const bagSet = new Set(bagClubs);
+    const candidates = clubStats.filter(
+        item =>
+            item.averageDistance !== null &&
+            !isNonFairwayClub(item.club) &&
+            bagSet.has(item.club)
+    );
+
+    if (candidates.length === 0) {
+        return null;
+    }
+
+    let best = candidates[0];
+    let bestDiff = Math.abs(best.averageDistance! - distanceToHole);
+
+    for (let i = 1; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        const diff = Math.abs(candidate.averageDistance! - distanceToHole);
+
+        if (
+            diff < bestDiff ||
+            (diff === bestDiff &&
+                (candidate.averageDistance! > best.averageDistance! ||
+                    (candidate.averageDistance === best.averageDistance &&
+                        compareClubs(candidate.club, best.club) < 0)))
+        ) {
+            best = candidate;
+            bestDiff = diff;
+        }
+    }
+
+    return {
+        club: best.club,
+        averageDistance: best.averageDistance!,
+        shotCount: best.shotCount,
+    };
+}

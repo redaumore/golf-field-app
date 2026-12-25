@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, historicalMaxDistanceByClub } from '../stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, historicalMaxDistanceByClub, suggestClubForDistance, MIN_SUGGESTION_DISTANCE } from '../stats';
+import type { HistoricalClubDistance } from '../stats';
 import { COURSE_DATA } from '../../data/course';
 import type { HoleScore, Round, ShotDetail } from '../../types';
 
@@ -693,6 +694,122 @@ describe('validShotsSummary', () => {
     expect(validShotsSummary(scores)).toEqual({
       validShots: 3,
       totalNonPuttShots: 6,
+    });
+  });
+});
+
+describe('suggestClubForDistance', () => {
+  const makeStat = (
+    club: string,
+    averageDistance: number | null,
+    shotCount = 3
+  ): HistoricalClubDistance => ({
+    club,
+    distance: (averageDistance ?? 100) + 15,
+    date: new Date('2026-05-01'),
+    holeNumber: 1,
+    averageDistance,
+    shotCount,
+  });
+
+  const sampleStats: HistoricalClubDistance[] = [
+    makeStat('3w', 205),
+    makeStat('5i', 175),
+    makeStat('7i', 150),
+    makeStat('8i', 135),
+    makeStat('Pw', 110),
+    makeStat('Sd', 85),
+    makeStat('60', 65),
+  ];
+
+  const defaultBag = ['1w', '3w', '5i', '7i', '8i', 'Pw', 'Sd', '60'];
+
+  it('returns null when distance is null, undefined, or below 60 yards', () => {
+    expect(suggestClubForDistance(null, sampleStats, defaultBag)).toBeNull();
+    expect(suggestClubForDistance(undefined, sampleStats, defaultBag)).toBeNull();
+    expect(suggestClubForDistance(0, sampleStats, defaultBag)).toBeNull();
+    expect(suggestClubForDistance(MIN_SUGGESTION_DISTANCE - 1, sampleStats, defaultBag)).toBeNull();
+  });
+
+  it('returns a suggestion at exactly 60 yards', () => {
+    expect(suggestClubForDistance(MIN_SUGGESTION_DISTANCE, sampleStats, defaultBag)).toEqual({
+      club: '60',
+      averageDistance: 65,
+      shotCount: 3,
+    });
+  });
+
+  it('picks the club whose 5-round average distance is closest to the hole', () => {
+    expect(suggestClubForDistance(148, sampleStats, defaultBag)?.club).toBe('7i');
+    expect(suggestClubForDistance(139, sampleStats, defaultBag)?.club).toBe('8i');
+    expect(suggestClubForDistance(112, sampleStats, defaultBag)?.club).toBe('Pw');
+    expect(suggestClubForDistance(215, sampleStats, defaultBag)?.club).toBe('3w');
+  });
+
+  it('prefers the longer club on an exact distance tie', () => {
+    // 142.5 is equidistant from 8i (135) and 7i (150); test with integer tie: 140 between 130 and 150
+    const stats = [makeStat('7i', 150), makeStat('8i', 130)];
+    expect(suggestClubForDistance(140, stats, ['7i', '8i'])?.club).toBe('7i');
+  });
+
+  it('excludes clubs with null averageDistance (outside the last 5 rounds)', () => {
+    const stats = [
+      makeStat('7i', null, 0),
+      makeStat('8i', 135, 2),
+    ];
+    expect(suggestClubForDistance(150, stats, ['7i', '8i'])?.club).toBe('8i');
+  });
+
+  it('excludes clubs not in the player bag', () => {
+    expect(suggestClubForDistance(150, sampleStats, ['5i', '8i', 'Pw'])?.club).toBe('8i');
+  });
+
+  it('excludes Driver (1w, Dr, Driver) and Putter from off-the-tee suggestions', () => {
+    const stats = [
+      makeStat('1w', 240),
+      makeStat('Dr', 245),
+      makeStat('Driver', 250),
+      makeStat('3w', 205),
+      makeStat('Pt', 65),
+      makeStat('Putter', 65),
+    ];
+    expect(suggestClubForDistance(245, stats, ['1w', 'Dr', 'Driver', '3w'])?.club).toBe('3w');
+    expect(suggestClubForDistance(245, [makeStat('1w', 240)], ['1w'])).toBeNull();
+    expect(suggestClubForDistance(65, [makeStat('Pt', 65), makeStat('Putter', 65)], ['Pt', 'Putter'])).toBeNull();
+  });
+
+  it('returns null when no eligible clubs have average distances', () => {
+    expect(suggestClubForDistance(150, [], defaultBag)).toBeNull();
+    expect(suggestClubForDistance(150, [makeStat('7i', null, 0)], defaultBag)).toBeNull();
+  });
+
+  it('uses averages from the last 5 finished rounds across different courses', () => {
+    const makeCourseRound = (id: string, date: Date, courseId: string, club: string, dist: number): Round => {
+      const scores = atParScores();
+      scores[1] = {
+        ...scores[1],
+        approachShotsDetails: [makeShot(club, dist, true)],
+      };
+      return { ...makeRound(id, date, scores, true), courseId };
+    };
+
+    const rounds: Round[] = [
+      // 6th oldest round (excluded from 5-round average window) with 7i = 200y
+      makeCourseRound('r1', new Date('2026-01-01'), '1', '7i', 200),
+      // Last 5 rounds across different courses (courseId '1', '2', '3'): 7i avg = (140+150+160)/3 = 150y, Pw avg = (100+110)/2 = 105y
+      makeCourseRound('r2', new Date('2026-02-01'), '2', '7i', 140),
+      makeCourseRound('r3', new Date('2026-03-01'), '3', '7i', 150),
+      makeCourseRound('r4', new Date('2026-04-01'), '1', '7i', 160),
+      makeCourseRound('r5', new Date('2026-05-01'), '2', 'Pw', 100),
+      makeCourseRound('r6', new Date('2026-06-01'), '3', 'Pw', 110),
+    ];
+
+    const stats = historicalMaxDistanceByClub(rounds);
+    const suggestion = suggestClubForDistance(148, stats, ['7i', 'Pw']);
+    expect(suggestion).toEqual({
+      club: '7i',
+      averageDistance: 150,
+      shotCount: 3,
     });
   });
 });

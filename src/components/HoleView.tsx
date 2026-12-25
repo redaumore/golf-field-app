@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import type { Hole, HoleScore, GolfClub, GeoLocation, GuestPlayer } from '../types';
-import { ChevronLeft, ChevronRight, MapPin, Flag, Target, CheckCircle, Loader2, XCircle, BarChart2, Image as ImageIcon, X, Menu, Users, FileText } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Flag, Target, CheckCircle, Loader2, XCircle, BarChart2, Image as ImageIcon, X, Menu, Users, FileText, Sparkles } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 import { APP_VERSION } from '../constants/version';
 import { calculateDistance } from '../utils/geo';
 import { getHoleBreakdown } from '../utils/score';
+import { suggestClubForDistance } from '../utils/stats';
+import type { HistoricalClubDistance } from '../utils/stats';
 
 interface HoleViewProps {
     hole: Hole;
@@ -23,6 +25,7 @@ interface HoleViewProps {
     onUpdateGuestScore?: (guestId: string, type: 'approach' | 'putt', delta: number) => void;
     onOpenScorecard?: () => void;
     bagClubs: GolfClub[];
+    historicalClubDistances?: HistoricalClubDistance[];
     courseName?: string;
     courseId?: string;
     courseHoles?: Hole[];
@@ -50,6 +53,7 @@ export const HoleView: React.FC<HoleViewProps> = ({
     onUpdateGuestScore,
     onOpenScorecard,
     bagClubs,
+    historicalClubDistances = [],
     courseName,
     courseId = '1',
     courseHoles = [],
@@ -62,15 +66,17 @@ export const HoleView: React.FC<HoleViewProps> = ({
     const [isRepresentative, setIsRepresentative] = useState(false);
     const [fairwayHit, setFairwayHit] = useState(false);
     const [showHoleImage, setShowHoleImage] = useState(false);
+    const [dismissedSuggestionKey, setDismissedSuggestionKey] = useState<string | null>(null);
 
     const totalScore = score.approachShots + score.putts;
 
     const isTeeLocationZero = !isValidCoord(score.teeLocation);
     const isCourseTeePredefined = isValidCoord(hole.teeLocation);
 
+    const shotsWithLoc = score.approachShotsDetails?.filter(s => isValidCoord(s.location)) ?? [];
+
     const lastLocation = (() => {
-        const shotsWithLoc = score.approachShotsDetails?.filter(s => isValidCoord(s.location));
-        if (shotsWithLoc && shotsWithLoc.length > 0) {
+        if (shotsWithLoc.length > 0) {
             return shotsWithLoc[shotsWithLoc.length - 1].location;
         }
         return isValidCoord(score.teeLocation) ? score.teeLocation : undefined;
@@ -78,6 +84,13 @@ export const HoleView: React.FC<HoleViewProps> = ({
 
     const dist = (isValidCoord(hole.greenCenter) && isValidCoord(lastLocation))
         ? calculateDistance(lastLocation!, hole.greenCenter!)
+        : null;
+
+    const hasShotAfterTee = shotsWithLoc.length > 0 && score.putts === 0;
+    const suggestionKey = `${hole.number}:${shotsWithLoc.length}:${dist ?? 'none'}`;
+    const isSuggestionDismissed = dismissedSuggestionKey === suggestionKey;
+    const clubSuggestion = (!isReadOnly && hasShotAfterTee && !isSuggestionDismissed)
+        ? suggestClubForDistance(dist, historicalClubDistances, bagClubs)
         : null;
 
     const handleMarkTee = () => {
@@ -405,11 +418,40 @@ export const HoleView: React.FC<HoleViewProps> = ({
                         {/* Club Selection Grid */}
                         {!isReadOnly && (
                             <div className="pt-2 border-t theme-border-approach opacity-90">
+                                {clubSuggestion && (
+                                    <div className="w-full mb-2 rounded-xl border-2 theme-accent-yellow flex items-stretch overflow-hidden">
+                                        <button
+                                            type="button"
+                                            onClick={() => setSelectedClub(clubSuggestion.club)}
+                                            className="flex-1 px-3 py-1.5 flex items-center justify-between text-xs font-bold transition-transform active:scale-[0.99]"
+                                            aria-label={`Palo sugerido ${clubSuggestion.club}, promedio ${clubSuggestion.averageDistance} yardas`}
+                                        >
+                                            <span className="flex items-center gap-1.5">
+                                                <Sparkles size={14} aria-hidden="true" />
+                                                <span>Sugerido:</span>
+                                                <span className="text-sm font-black">{clubSuggestion.club}</span>
+                                            </span>
+                                            <span className="font-mono opacity-90">
+                                                prom. {clubSuggestion.averageDistance}y
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setDismissedSuggestionKey(suggestionKey)}
+                                            className="px-2.5 flex items-center justify-center border-l border-current/20 hover:opacity-75 active:scale-95 transition-all"
+                                            aria-label="Cerrar sugerencia"
+                                            title="Cerrar sugerencia"
+                                        >
+                                            <X size={14} aria-hidden="true" />
+                                        </button>
+                                    </div>
+                                )}
                                 <div className="grid grid-cols-5 gap-1.5">
                                     {(bagClubs.includes('Pt') ? [...bagClubs, 'LostBall'] : [...bagClubs, 'Pt', 'LostBall'] as GolfClub[]).map(club => {
                                         const isLostBall = club === 'LostBall';
                                         const isPutter = club === 'Pt';
                                         const isSelected = selectedClub === club;
+                                        const isSuggested = clubSuggestion?.club === club;
 
                                         let buttonClasses = 'bg-white text-gray-600 border-gray-200 hover:border-blue-200';
                                         if (isSelected) {
@@ -425,6 +467,8 @@ export const HoleView: React.FC<HoleViewProps> = ({
                                                 buttonClasses = 'bg-red-50 text-red-400 border-red-100 hover:border-red-300';
                                             } else if (isPutter) {
                                                 buttonClasses = 'theme-accent-green opacity-80 hover:opacity-100 hover:border-emerald-400';
+                                            } else if (isSuggested) {
+                                                buttonClasses = 'theme-accent-yellow shadow-sm';
                                             }
                                         }
 
@@ -433,7 +477,7 @@ export const HoleView: React.FC<HoleViewProps> = ({
                                                 key={club}
                                                 onClick={() => setSelectedClub(club)}
                                                 className={`py-2.5 px-1 rounded-xl text-base sm:text-lg font-black transition-all border-2 flex items-center justify-center leading-none ${buttonClasses}`}
-                                                title={isLostBall ? "Lost Ball (Penalty)" : isPutter ? "Putter" : club}
+                                                title={isLostBall ? "Lost Ball (Penalty)" : isPutter ? "Putter" : isSuggested ? `${club} (Sugerido)` : club}
                                             >
                                                 {isLostBall ? <XCircle size={20} /> : club}
                                             </button>
