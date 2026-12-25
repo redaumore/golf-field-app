@@ -1,5 +1,7 @@
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-const BACKUP_FILENAME = 'golf-field-backup.db';
+const BACKUP_FILENAME = import.meta.env.DEV
+  ? 'golf-field-backup-dev.db'
+  : 'golf-field-backup.db';
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 
 interface TokenResponse {

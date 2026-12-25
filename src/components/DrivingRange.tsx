@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Menu, Plus, Save, RotateCcw, Trash2 } from 'lucide-react';
 import type { DrivingSession, DrivingShot } from '../types';
-import { saveDrivingSessionToGoogleSheets, deleteDrivingSessionFromGoogleSheets, fetchDrivingSessionsFromGoogleSheets } from '../services/googleSheetsService';
+import { fetchDrivingSessionsFromGoogleSheets } from '../services/googleSheetsService';
+import { db } from '../db/database';
 import { ConfirmModal } from './ConfirmModal';
 
 interface DrivingRangeProps {
@@ -13,7 +14,7 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
     const [isSaving, setIsSaving] = useState(false);
     const [sessions, setSessions] = useState<DrivingSession[]>([]);
     const [isLoadingSessions, setIsLoadingSessions] = useState(true);
-    const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [isLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
     const [currentDayIndex, setCurrentDayIndex] = useState(0);
     const [showDiscardModal, setShowDiscardModal] = useState(false);
@@ -25,66 +26,78 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
 
     const handleDiscardSession = () => {
         if (!session) return;
-        const newSessions = sessions.filter(s => s.id !== session.id);
+        const discardedId = session.id;
+        const newSessions = sessions.filter(s => s.id !== discardedId);
         setSessions(newSessions);
         saveToLocal(newSessions);
+        db.deleteDrivingSession(discardedId).catch((err) =>
+            console.error('Failed to delete discarded session from SQLite:', err)
+        );
         setSession(null);
         setShowDiscardModal(false);
     };
 
-    // Load sessions: merge remote (Google Sheets) with local (localStorage)
+    // Load sessions from SQLite (with one-time migration from localStorage + Google Sheets)
     useEffect(() => {
         const loadSessions = async () => {
             setIsLoadingSessions(true);
-
-            // 1. Read local sessions first (for immediate UI and to preserve in-progress sessions)
-            let localSessions: DrivingSession[] = [];
-            const saved = localStorage.getItem('golf-app-driving-sessions');
-            if (saved) {
-                try {
-                    localSessions = JSON.parse(saved).map((s: DrivingSession) => ({
-                        ...s,
-                        date: new Date(s.date)
-                    }));
-                } catch (e) {
-                    console.error('Error parsing local sessions:', e);
-                }
-            }
-
-            // Restore any active (unfinished) session immediately
-            const activeLocal = localSessions.find((s: DrivingSession) => !s.isFinished);
-            if (activeLocal) setSession(activeLocal);
-            setSessions(localSessions);
-
-            // 2. Fetch remote sessions from Google Sheets (initial batch)
             try {
-                const remoteBatch = await fetchDrivingSessionsFromGoogleSheets(PAGE_SIZE, 0);
-                
-                if (remoteBatch.length < PAGE_SIZE) {
-                    setHasMore(false);
+                await db.init();
+                let sqliteSessions = await db.getDrivingSessions();
+                const migrated = await db.getMeta('driving_sheets_migrated');
+
+                if (migrated !== 'true' && sqliteSessions.length === 0) {
+                    let localSessions: DrivingSession[] = [];
+                    const saved = localStorage.getItem('golf-app-driving-sessions');
+                    if (saved) {
+                        try {
+                            localSessions = JSON.parse(saved).map((s: DrivingSession) => ({
+                                ...s,
+                                date: new Date(s.date)
+                            }));
+                        } catch (e) {
+                            console.error('Error parsing local sessions:', e);
+                        }
+                    }
+
+                    const remoteSessions: DrivingSession[] = [];
+                    if (navigator.onLine) {
+                        try {
+                            let offset = 0;
+                            let iterations = 0;
+                            while (iterations < 50) {
+                                iterations++;
+                                const batch = await fetchDrivingSessionsFromGoogleSheets(PAGE_SIZE, offset);
+                                remoteSessions.push(...batch);
+                                if (batch.length < PAGE_SIZE) break;
+                                offset += batch.length;
+                            }
+                        } catch (error) {
+                            console.warn('Could not fetch driving sessions from Google Sheets during migration:', error);
+                        }
+                    }
+
+                    const merged = [...remoteSessions, ...localSessions];
+                    const seen = new Set<string>();
+                    const deduped = merged.filter(s => {
+                        if (seen.has(s.id)) return false;
+                        seen.add(s.id);
+                        return true;
+                    });
+
+                    for (const s of deduped) {
+                        await db.saveDrivingSession(s);
+                    }
+                    await db.setMeta('driving_sheets_migrated', 'true');
+                    sqliteSessions = await db.getDrivingSessions();
                 }
 
-                // 3. Merge: remote sessions are the source of truth for finished sessions.
-                const localUnfinished = localSessions.filter((s: DrivingSession) => !s.isFinished);
-                const remoteMap = new Map(remoteBatch.map(s => [s.id, s]));
-                
-                // Add any local finished sessions that don't exist remotely yet
-                const localFinishedNotInRemote = localSessions.filter(
-                    (s: DrivingSession) => s.isFinished && !remoteMap.has(s.id)
-                );
-
-                const merged = [...remoteBatch, ...localFinishedNotInRemote, ...localUnfinished];
-                const seen = new Set<string>();
-                const deduped = merged.filter(s => {
-                    if (seen.has(s.id)) return false;
-                    seen.add(s.id);
-                    return true;
-                });
-
-                setSessions(deduped);
-                saveToLocal(deduped);
+                const activeLocal = sqliteSessions.find((s: DrivingSession) => !s.isFinished);
+                if (activeLocal) setSession(activeLocal);
+                setSessions(sqliteSessions);
+                setHasMore(false);
             } catch (error) {
-                console.error('Could not fetch sessions from Google Sheets, using local data only:', error);
+                console.error('Failed to load driving sessions from SQLite:', error);
             } finally {
                 setIsLoadingSessions(false);
             }
@@ -94,38 +107,8 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
     }, []);
 
     const handleLoadMore = async (): Promise<DrivingSession[]> => {
-        if (isLoadingMore || !hasMore) return sessions;
-        
-        setIsLoadingMore(true);
-        try {
-            // Actually, the IDs in Google Sheets are whatever they were saved as.
-            // Let's just use the current count of finished sessions as a hint for offset.
-            const finishedCount = sessions.filter(s => s.isFinished).length;
-            
-            const nextBatch = await fetchDrivingSessionsFromGoogleSheets(PAGE_SIZE, finishedCount);
-            
-            if (nextBatch.length < PAGE_SIZE) {
-                setHasMore(false);
-            }
-
-            if (nextBatch.length > 0) {
-                const updatedSessions = [...sessions, ...nextBatch];
-                const seen = new Set<string>();
-                const deduped = updatedSessions.filter(s => {
-                    if (seen.has(s.id)) return false;
-                    seen.add(s.id);
-                    return true;
-                });
-                setSessions(deduped);
-                return deduped;
-            }
-            return sessions;
-        } catch (error) {
-            console.error('Error loading more sessions:', error);
-            return sessions;
-        } finally {
-            setIsLoadingMore(false);
-        }
+        setHasMore(false);
+        return sessions;
     };
 
     const groupSessionsByDay = (sessions: DrivingSession[]) => {
@@ -178,53 +161,7 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
     };
 
     const handleLastDay = async () => {
-        if (!hasMore) {
-            setCurrentDayIndex(groupedData.length - 1);
-            return;
-        }
-
-        setIsLoadingMore(true);
-        try {
-            let currentSessions = [...sessions];
-            let moreData = true;
-            // Use the number of remote sessions we currently have as the base offset
-            // remoteBatch in useEffect had PAGE_SIZE, so we start from there if we have it
-            let remoteOffset = currentSessions.filter(s => s.isFinished).length;
-            let iterations = 0;
-            const MAX_ITERATIONS = 50; // Safety circuit breaker
-
-            while (moreData && iterations < MAX_ITERATIONS) {
-                iterations++;
-                const nextBatch = await fetchDrivingSessionsFromGoogleSheets(PAGE_SIZE, remoteOffset);
-                
-                if (nextBatch.length === 0 || nextBatch.length < PAGE_SIZE) {
-                    moreData = false;
-                }
-                
-                if (nextBatch.length > 0) {
-                    remoteOffset += nextBatch.length;
-                    
-                    const merged = [...currentSessions, ...nextBatch];
-                    const seen = new Set<string>();
-                    currentSessions = merged.filter(s => {
-                        if (seen.has(s.id)) return false;
-                        seen.add(s.id);
-                        return true;
-                    });
-                } else {
-                    break;
-                }
-            }
-            
-            setSessions(currentSessions);
-            setHasMore(false);
-            const newGrouped = groupSessionsByDay(currentSessions);
-            setCurrentDayIndex(Math.max(0, newGrouped.length - 1));
-        } catch (e) {
-            console.error('Error in handleLastDay:', e);
-        } finally {
-            setIsLoadingMore(false);
-        }
+        setCurrentDayIndex(Math.max(0, groupedData.length - 1));
     };
 
     const formatHeaderDate = (dateString: string) => {
@@ -256,6 +193,9 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
         const newSessions = [...sessions, newSession];
         setSessions(newSessions);
         saveToLocal(newSessions);
+        db.saveDrivingSession(newSession).catch((err) =>
+            console.error('Failed to save new driving session to SQLite:', err)
+        );
     };
 
     const handleAddShot = (direction: DrivingShot['direction']) => {
@@ -278,6 +218,9 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
         const newSessions = sessions.map(s => s.id === session.id ? updatedSession : s);
         setSessions(newSessions);
         saveToLocal(newSessions);
+        db.saveDrivingSession(updatedSession).catch((err) =>
+            console.error('Failed to save shot to SQLite:', err)
+        );
 
         // Standard pause to prevent double clicks (500ms)
         setTimeout(() => setIsProcessingShot(false), 500);
@@ -295,6 +238,9 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
         const newSessions = sessions.map(s => s.id === session.id ? updatedSession : s);
         setSessions(newSessions);
         saveToLocal(newSessions);
+        db.saveDrivingSession(updatedSession).catch((err) =>
+            console.error('Failed to undo shot in SQLite:', err)
+        );
     };
 
     const handleFinishSession = async () => {
@@ -304,22 +250,17 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
         const finishedSession = { ...session, isFinished: true };
         
         try {
-            await saveDrivingSessionToGoogleSheets(finishedSession);
+            await db.saveDrivingSession(finishedSession);
             setSession(null);
             
             const newSessions = sessions.map(s => s.id === session.id ? finishedSession : s);
             setSessions(newSessions);
             saveToLocal(newSessions);
             
-            setAlertMessage({ title: 'Success', message: 'Session saved successfully!', type: 'success' });
+            setAlertMessage({ title: 'Success', message: 'Session saved locally in SQLite!', type: 'success' });
         } catch (error) {
-            console.error('Failed to save to sheets', error);
-            setAlertMessage({ title: 'Warning', message: 'Failed to save to Google Sheets. Will try again later.', type: 'error' });
-            // Still mark as finished locally
-            setSession(null);
-            const newSessions = sessions.map(s => s.id === session.id ? finishedSession : s);
-            setSessions(newSessions);
-            saveToLocal(newSessions);
+            console.error('Failed to save session to SQLite', error);
+            setAlertMessage({ title: 'Error', message: 'Failed to save session to local database.', type: 'error' });
         } finally {
             setIsSaving(false);
         }
@@ -329,14 +270,14 @@ export const DrivingRange: React.FC<DrivingRangeProps> = ({ onMenuClick }) => {
         if (!sessionToDelete) return;
         
         try {
-            await deleteDrivingSessionFromGoogleSheets(sessionToDelete);
+            await db.deleteDrivingSession(sessionToDelete);
             
             const newSessions = sessions.filter(s => s.id !== sessionToDelete);
             setSessions(newSessions);
             saveToLocal(newSessions);
         } catch (error) {
-            console.error('Failed to delete from sheets', error);
-            setAlertMessage({ title: 'Error', message: 'Failed to delete from Google Sheets. Try again later.', type: 'error' });
+            console.error('Failed to delete session from SQLite', error);
+            setAlertMessage({ title: 'Error', message: 'Failed to delete session from local database.', type: 'error' });
         } finally {
             setSessionToDelete(null);
         }

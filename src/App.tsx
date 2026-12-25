@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getCourseById, DEFAULT_COURSE_ID } from './data/course';
 import type { View, Round, RoundMetadata, GolfClub, GeoLocation, ShotDetail, GuestPlayer } from './types';
 import { HoleView } from './components/HoleView';
@@ -185,6 +185,8 @@ function App() {
     });
   };
 
+  const hasLoadedSqliteRef = useRef(false);
+
   // Load rounds from SQLite on mount (with one-time migration from Google Sheets / localStorage)
   useEffect(() => {
     const loadFromSqlite = async () => {
@@ -229,6 +231,7 @@ function App() {
           sqliteRounds = await db.getRounds();
         }
 
+        hasLoadedSqliteRef.current = true;
         setRounds(sqliteRounds);
       } catch (error) {
         console.error('Failed to load rounds from SQLite:', error);
@@ -269,12 +272,20 @@ function App() {
     setPendingRemoteRounds([]);
   };
 
-  // Save rounds to localStorage whenever they change
+  // Save rounds to localStorage and persist active round changes to SQLite
   useEffect(() => {
     if (rounds.length > 0) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(rounds));
     }
-  }, [rounds]);
+    if (hasLoadedSqliteRef.current && currentRoundId) {
+      const activeRound = rounds.find(r => r.id === currentRoundId);
+      if (activeRound) {
+        db.saveRound(activeRound).catch((err) =>
+          console.error('Failed to auto-save active round to SQLite:', err)
+        );
+      }
+    }
+  }, [rounds, currentRoundId]);
 
   // Persist player name to localStorage whenever it changes
   useEffect(() => {
