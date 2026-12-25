@@ -409,9 +409,52 @@ export function compareClubs(a: string, b: string): number {
     return nameA.localeCompare(nameB);
 }
 
+// Minimum number of shots for a club before statistical outlier filtering is applied.
+// Below this threshold, quartiles are unreliable and all valid shots are kept.
+export const OUTLIER_MIN_SAMPLES = 4;
+
+// Tukey fence multiplier for IQR-based outlier detection (Q1 - k*IQR .. Q3 + k*IQR).
+export const OUTLIER_IQR_MULTIPLIER = 1.5;
+
+// Minimum effective IQR (yards) so tight clusters do not discard normal golf dispersion
+// (with multiplier 1.5, guarantees at least ±30 yards around [Q1, Q3]).
+export const OUTLIER_MIN_IQR = 20;
+
+export interface OutlierBounds {
+    lower: number;
+    upper: number;
+}
+
+// Linear-interpolation percentile (R-7) on a non-empty ascending-sorted array.
+function percentile(sorted: number[], p: number): number {
+    const index = (sorted.length - 1) * p;
+    const lower = Math.floor(index);
+    const upper = Math.ceil(index);
+    if (lower === upper) return sorted[lower];
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+}
+
+// Computes Tukey IQR outlier bounds for a club's shot distances.
+// Returns null when there are fewer than OUTLIER_MIN_SAMPLES shots.
+export function computeOutlierBounds(distances: number[]): OutlierBounds | null {
+    if (distances.length < OUTLIER_MIN_SAMPLES) return null;
+
+    const sorted = [...distances].sort((a, b) => a - b);
+    const q1 = percentile(sorted, 0.25);
+    const q3 = percentile(sorted, 0.75);
+    const effectiveIqr = Math.max(q3 - q1, OUTLIER_MIN_IQR);
+
+    return {
+        lower: q1 - OUTLIER_IQR_MULTIPLIER * effectiveIqr,
+        upper: q3 + OUTLIER_IQR_MULTIPLIER * effectiveIqr,
+    };
+}
+
 // P-07: best (max) distance per club across the last `window` rounds, plus
 // average distance and shot count across the last `avgWindow` rounds.
 // Only finished rounds that completed all 18 holes are considered.
+// Statistical outliers per club (IQR over the club's window) are excluded from
+// both the max and the average.
 export function historicalMaxDistanceByClub(
     rounds: Round[],
     course?: Hole[],
@@ -421,57 +464,78 @@ export function historicalMaxDistanceByClub(
     const eligible = rounds.filter(round => round.isFinished && isCompleteRound(round, course));
     const recent = recentRounds(eligible, window);
     const recentForAvg = recentRounds(eligible, avgWindow);
+    const recentMaxIds = new Set(recent.map(r => r.id));
+    const recentAvgIds = new Set(recentForAvg.map(r => r.id));
+    const recentPool = recentRounds(eligible, Math.max(window, avgWindow));
 
-    // club -> best shot so far (raw distance for comparison, date + hole for display).
-    const best = new Map<string, { club: string; raw: number; date: Date; holeNumber: number }>();
+    interface ClubShotSample {
+        distance: number;
+        date: Date;
+        holeNumber: number;
+        inMaxWindow: boolean;
+        inAvgWindow: boolean;
+    }
 
-    recent.forEach(round => {
+    const shotsByClub = new Map<string, ClubShotSample[]>();
+
+    recentPool.forEach(round => {
+        const inMaxWindow = recentMaxIds.has(round.id);
+        const inAvgWindow = recentAvgIds.has(round.id);
         Object.values(round.scores).forEach(score => {
             (score.approachShotsDetails || []).forEach(shot => {
                 if (!isDistanceStatShot(shot)) return;
 
-                const current = best.get(shot.club);
-                if (current === undefined || shot.distance > current.raw) {
-                    best.set(shot.club, {
-                        club: shot.club,
-                        raw: shot.distance,
-                        date: round.date,
-                        holeNumber: score.holeNumber,
-                    });
+                let list = shotsByClub.get(shot.club);
+                if (!list) {
+                    list = [];
+                    shotsByClub.set(shot.club, list);
                 }
+                list.push({
+                    distance: shot.distance,
+                    date: round.date,
+                    holeNumber: score.holeNumber,
+                    inMaxWindow,
+                    inAvgWindow,
+                });
             });
         });
     });
 
-    // club -> sum and count of valid distance shots in the recent average window.
-    const recentAvg = new Map<string, { sum: number; count: number }>();
+    const results: HistoricalClubDistance[] = [];
 
-    recentForAvg.forEach(round => {
-        Object.values(round.scores).forEach(score => {
-            (score.approachShotsDetails || []).forEach(shot => {
-                if (!isDistanceStatShot(shot)) return;
+    shotsByClub.forEach((samples, club) => {
+        const bounds = computeOutlierBounds(samples.map(s => s.distance));
+        const inliers = bounds
+            ? samples.filter(s => s.distance >= bounds.lower && s.distance <= bounds.upper)
+            : samples;
 
-                const agg = recentAvg.get(shot.club) ?? { sum: 0, count: 0 };
-                agg.sum += shot.distance;
-                agg.count += 1;
-                recentAvg.set(shot.club, agg);
-            });
+        let best: ClubShotSample | undefined;
+        let avgSum = 0;
+        let avgCount = 0;
+
+        inliers.forEach(sample => {
+            if (sample.inMaxWindow && (best === undefined || sample.distance > best.distance)) {
+                best = sample;
+            }
+            if (sample.inAvgWindow) {
+                avgSum += sample.distance;
+                avgCount += 1;
+            }
+        });
+
+        if (!best) return;
+
+        results.push({
+            club,
+            distance: Math.round(best.distance),
+            date: best.date,
+            holeNumber: best.holeNumber,
+            averageDistance: avgCount > 0 ? Math.round(avgSum / avgCount) : null,
+            shotCount: avgCount,
         });
     });
 
-    return Array.from(best.values())
-        .map(({ club, raw, date, holeNumber }) => {
-            const agg = recentAvg.get(club);
-            return {
-                club,
-                distance: Math.round(raw),
-                date,
-                holeNumber,
-                averageDistance: agg ? Math.round(agg.sum / agg.count) : null,
-                shotCount: agg ? agg.count : 0,
-            };
-        })
-        .sort((a, b) => compareClubs(a.club, b.club));
+    return results.sort((a, b) => compareClubs(a.club, b.club));
 }
 
 // Minimum distance to the hole (in yards) for club suggestions. Below this

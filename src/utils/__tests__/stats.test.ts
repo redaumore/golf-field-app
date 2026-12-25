@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, historicalMaxDistanceByClub, suggestClubForDistance, MIN_SUGGESTION_DISTANCE } from '../stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, computeOutlierBounds, historicalMaxDistanceByClub, suggestClubForDistance, MIN_SUGGESTION_DISTANCE } from '../stats';
 import type { HistoricalClubDistance } from '../stats';
 import { COURSE_DATA } from '../../data/course';
 import type { HoleScore, Round, ShotDetail } from '../../types';
@@ -620,6 +620,105 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     expect(result).toEqual([
       { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1, averageDistance: 140, shotCount: 1 },
     ]);
+  });
+
+  it('excludes extreme high outliers (e.g. 211y SD) from both max and average', () => {
+    const rounds = [
+      roundWithDistances('r1', new Date('2026-01-01'), [makeShot('SD', 70)]),
+      roundWithDistances('r2', new Date('2026-02-01'), [makeShot('SD', 75)]),
+      roundWithDistances('r3', new Date('2026-03-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r4', new Date('2026-04-01'), [makeShot('SD', 82)]),
+      roundWithDistances('r5', new Date('2026-05-01'), [makeShot('SD', 211)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    // 211y is rejected; remaining [70, 75, 80, 82] -> max 82, avg 77, shotCount 4
+    expect(result).toEqual([
+      { club: 'SD', distance: 82, date: new Date('2026-04-01'), holeNumber: 1, averageDistance: 77, shotCount: 4 },
+    ]);
+  });
+
+  it('excludes extreme low outliers (e.g. topped 15y 7i) from average and shot count', () => {
+    const rounds = [
+      roundWithDistances('r1', new Date('2026-01-01'), [makeShot('7i', 140)]),
+      roundWithDistances('r2', new Date('2026-02-01'), [makeShot('7i', 145)]),
+      roundWithDistances('r3', new Date('2026-03-01'), [makeShot('7i', 150)]),
+      roundWithDistances('r4', new Date('2026-04-01'), [makeShot('7i', 155)]),
+      roundWithDistances('r5', new Date('2026-05-01'), [makeShot('7i', 15)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    // 15y is rejected; remaining [140, 145, 150, 155] -> max 155, avg 148, shotCount 4
+    expect(result).toEqual([
+      { club: '7i', distance: 155, date: new Date('2026-04-01'), holeNumber: 1, averageDistance: 148, shotCount: 4 },
+    ]);
+  });
+
+  it('keeps all shots when a club has fewer than 4 samples', () => {
+    const rounds = [
+      roundWithDistances('r1', new Date('2026-01-01'), [makeShot('SD', 75)]),
+      roundWithDistances('r2', new Date('2026-02-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r3', new Date('2026-03-01'), [makeShot('SD', 211)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    expect(result).toEqual([
+      { club: 'SD', distance: 211, date: new Date('2026-03-01'), holeNumber: 1, averageDistance: 122, shotCount: 3 },
+    ]);
+  });
+
+  it('keeps normal dispersion on tight clusters thanks to minimum IQR floor', () => {
+    const rounds = [
+      roundWithDistances('r1', new Date('2026-01-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r2', new Date('2026-02-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r3', new Date('2026-03-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r4', new Date('2026-04-01'), [makeShot('SD', 80)]),
+      roundWithDistances('r5', new Date('2026-05-01'), [makeShot('SD', 95)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    expect(result).toEqual([
+      { club: 'SD', distance: 95, date: new Date('2026-05-01'), holeNumber: 1, averageDistance: 83, shotCount: 5 },
+    ]);
+  });
+
+  it('uses the 10-round pool to filter an outlier that is the only shot in the 5-round average window', () => {
+    const rounds = [
+      // Rounds 6..9 (inside 10-round max window, outside 5-round avg window)
+      roundWithDistances('r1', new Date(2026, 0, 1), [makeShot('SD', 75)]),
+      roundWithDistances('r2', new Date(2026, 0, 2), [makeShot('SD', 78)]),
+      roundWithDistances('r3', new Date(2026, 0, 3), [makeShot('SD', 80)]),
+      roundWithDistances('r4', new Date(2026, 0, 4), [makeShot('SD', 82)]),
+      // Last 5 rounds: only one SD shot, which is a 211y outlier
+      roundWithDistances('r5', new Date(2026, 0, 5), [makeShot('7i', 150)]),
+      roundWithDistances('r6', new Date(2026, 0, 6), [makeShot('7i', 150)]),
+      roundWithDistances('r7', new Date(2026, 0, 7), [makeShot('7i', 150)]),
+      roundWithDistances('r8', new Date(2026, 0, 8), [makeShot('7i', 150)]),
+      roundWithDistances('r9', new Date(2026, 0, 9), [makeShot('SD', 211)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    const sd = result.find(r => r.club === 'SD');
+    expect(sd).toEqual({
+      club: 'SD',
+      distance: 82,
+      date: new Date(2026, 0, 4),
+      holeNumber: 1,
+      averageDistance: null,
+      shotCount: 0,
+    });
+  });
+});
+
+describe('computeOutlierBounds', () => {
+  it('returns null when fewer than 4 samples are provided', () => {
+    expect(computeOutlierBounds([])).toBeNull();
+    expect(computeOutlierBounds([80, 85, 211])).toBeNull();
+  });
+
+  it('applies minimum IQR floor for tight clusters', () => {
+    // Q1 = 80, Q3 = 80, raw IQR = 0 -> effective IQR = 20 -> [50, 110]
+    expect(computeOutlierBounds([80, 80, 80, 80])).toEqual({ lower: 50, upper: 110 });
+  });
+
+  it('uses actual IQR when spread exceeds the minimum floor', () => {
+    // Sorted: [160, 180, 200, 220, 240] -> Q1 = 180, Q3 = 220, IQR = 40 -> [120, 280]
+    expect(computeOutlierBounds([240, 160, 200, 220, 180])).toEqual({ lower: 120, upper: 280 });
   });
 });
 
