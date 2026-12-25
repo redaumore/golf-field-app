@@ -330,6 +330,7 @@ export function calculateEstimatedHandicap(
 
 export const LOST_BALLS_WINDOW = 5;
 export const MAX_DISTANCE_WINDOW = 10;
+export const AVG_DISTANCE_WINDOW = 5;
 
 export interface LostBallsAverage {
     average: number;
@@ -360,24 +361,66 @@ export function averageLostBalls(
     };
 }
 
-// A single club's best distance plus the round date and hole where it was hit.
+// A single club's best distance (with round date and hole) plus recent average
+// distance and shot count over the last `AVG_DISTANCE_WINDOW` rounds.
 export interface HistoricalClubDistance {
     club: string;
     distance: number;
     date: Date;
     holeNumber: number;
+    averageDistance: number | null;
+    shotCount: number;
 }
 
-// P-07: best (max) distance per club across the last `window` rounds, with the
-// round date and hole where each max was recorded. Only finished rounds that
-// completed all 18 holes are considered.
+// Returns a sortable (group, order) tuple for standard golf club ordering:
+// Woods (Dr, 1w..9w) -> Hybrids (2h..6h, Hy) -> Irons (1i..9i) ->
+// Wedges (Pw, Gw/Aw, Sd/Sw, numeric lofts like 52/56/60, Lw) -> Putter -> Other.
+function clubSortKey(club: string): [number, number, string] {
+    const normalized = club.trim().toLowerCase();
+
+    if (normalized === 'dr' || normalized === 'driver') return [0, 1, normalized];
+    const woodMatch = normalized.match(/^(\d+)w$/);
+    if (woodMatch) return [0, Number(woodMatch[1]), normalized];
+
+    if (normalized === 'hy' || normalized === 'h') return [1, 4, normalized];
+    const hybridMatch = normalized.match(/^(\d+)h$/);
+    if (hybridMatch) return [1, Number(hybridMatch[1]), normalized];
+
+    const ironMatch = normalized.match(/^(\d+)i$/);
+    if (ironMatch) return [2, Number(ironMatch[1]), normalized];
+
+    if (normalized === 'pw') return [3, 46, normalized];
+    if (normalized === 'gw' || normalized === 'aw') return [3, 50, normalized];
+    if (normalized === 'sd' || normalized === 'sw') return [3, 56, normalized];
+    if (normalized === 'lw') return [3, 60, normalized];
+    const loftMatch = normalized.match(/^(\d{2})$/);
+    if (loftMatch) return [3, Number(loftMatch[1]), normalized];
+
+    if (normalized === 'pt' || normalized === 'putter') return [4, 0, normalized];
+
+    return [5, 0, normalized];
+}
+
+export function compareClubs(a: string, b: string): number {
+    const [groupA, orderA, nameA] = clubSortKey(a);
+    const [groupB, orderB, nameB] = clubSortKey(b);
+    if (groupA !== groupB) return groupA - groupB;
+    if (orderA !== orderB) return orderA - orderB;
+    return nameA.localeCompare(nameB);
+}
+
+// P-07: best (max) distance per club across the last `window` rounds, plus
+// average distance and shot count across the last `avgWindow` rounds.
+// Only finished rounds that completed all 18 holes are considered.
 export function historicalMaxDistanceByClub(
     rounds: Round[],
     course?: Hole[],
-    window: number = MAX_DISTANCE_WINDOW
+    window: number = MAX_DISTANCE_WINDOW,
+    avgWindow: number = AVG_DISTANCE_WINDOW
 ): HistoricalClubDistance[] {
     const eligible = rounds.filter(round => round.isFinished && isCompleteRound(round, course));
     const recent = recentRounds(eligible, window);
+    const recentForAvg = recentRounds(eligible, avgWindow);
 
     // club -> best shot so far (raw distance for comparison, date + hole for display).
     const best = new Map<string, { club: string; raw: number; date: Date; holeNumber: number }>();
@@ -400,12 +443,33 @@ export function historicalMaxDistanceByClub(
         });
     });
 
+    // club -> sum and count of valid distance shots in the recent average window.
+    const recentAvg = new Map<string, { sum: number; count: number }>();
+
+    recentForAvg.forEach(round => {
+        Object.values(round.scores).forEach(score => {
+            (score.approachShotsDetails || []).forEach(shot => {
+                if (!isDistanceStatShot(shot)) return;
+
+                const agg = recentAvg.get(shot.club) ?? { sum: 0, count: 0 };
+                agg.sum += shot.distance;
+                agg.count += 1;
+                recentAvg.set(shot.club, agg);
+            });
+        });
+    });
+
     return Array.from(best.values())
-        .map(({ club, raw, date, holeNumber }) => ({
-            club,
-            distance: Math.round(raw),
-            date,
-            holeNumber,
-        }))
-        .sort((a, b) => b.distance - a.distance);
+        .map(({ club, raw, date, holeNumber }) => {
+            const agg = recentAvg.get(club);
+            return {
+                club,
+                distance: Math.round(raw),
+                date,
+                holeNumber,
+                averageDistance: agg ? Math.round(agg.sum / agg.count) : null,
+                shotCount: agg ? agg.count : 0,
+            };
+        })
+        .sort((a, b) => compareClubs(a.club, b.club));
 }

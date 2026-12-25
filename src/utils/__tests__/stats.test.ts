@@ -459,15 +459,15 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     expect(historicalMaxDistanceByClub([], COURSE_DATA)).toEqual([]);
   });
 
-  it('merges the per-club max distance across rounds, with date and hole', () => {
+  it('merges the per-club max distance across rounds, with date, hole, recent average and shot count', () => {
     const rounds = [
       roundWithDistances('r1', new Date('2026-01-01'), [makeShot('7i', 140), makeShot('Pw', 80)]),
       roundWithDistances('r2', new Date('2026-02-01'), [makeShot('7i', 155), makeShot('3w', 210)]),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: '3w', distance: 210, date: new Date('2026-02-01'), holeNumber: 1 },
-      { club: '7i', distance: 155, date: new Date('2026-02-01'), holeNumber: 1 },
-      { club: 'Pw', distance: 80, date: new Date('2026-01-01'), holeNumber: 1 },
+      { club: '3w', distance: 210, date: new Date('2026-02-01'), holeNumber: 1, averageDistance: 210, shotCount: 1 },
+      { club: '7i', distance: 155, date: new Date('2026-02-01'), holeNumber: 1, averageDistance: 148, shotCount: 2 },
+      { club: 'Pw', distance: 80, date: new Date('2026-01-01'), holeNumber: 1, averageDistance: 80, shotCount: 1 },
     ]);
   });
 
@@ -479,7 +479,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
       ]),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: '7i', distance: 150, date: new Date('2026-01-01'), holeNumber: 1 },
+      { club: '7i', distance: 150, date: new Date('2026-01-01'), holeNumber: 1, averageDistance: 150, shotCount: 1 },
     ]);
   });
 
@@ -493,7 +493,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
       makeRound('r2', new Date('2026-02-01'), scores2, true),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: '7i', distance: 160, date: new Date('2026-02-01'), holeNumber: 5 },
+      { club: '7i', distance: 160, date: new Date('2026-02-01'), holeNumber: 5, averageDistance: 150, shotCount: 2 },
     ]);
   });
 
@@ -505,7 +505,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
       ]),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: '7i', distance: 140, date: new Date('2026-01-01'), holeNumber: 1 },
+      { club: '7i', distance: 140, date: new Date('2026-01-01'), holeNumber: 1, averageDistance: 140, shotCount: 1 },
     ]);
   });
 
@@ -517,7 +517,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
       ]),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: 'Pw', distance: 100, date: new Date('2026-01-01'), holeNumber: 1 },
+      { club: 'Pw', distance: 100, date: new Date('2026-01-01'), holeNumber: 1, averageDistance: 100, shotCount: 1 },
     ]);
   });
 
@@ -529,11 +529,11 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
       ]),
     ];
     expect(historicalMaxDistanceByClub(rounds, COURSE_DATA)).toEqual([
-      { club: '7i', distance: 150, date: new Date('2026-01-01'), holeNumber: 1 },
+      { club: '7i', distance: 150, date: new Date('2026-01-01'), holeNumber: 1, averageDistance: 150, shotCount: 1 },
     ]);
   });
 
-  it('considers only the last 10 rounds', () => {
+  it('considers only the last 10 rounds for max and last 5 rounds for average and shot count', () => {
     // 11 rounds; the oldest round (300y 3w) must be excluded.
     const rounds = [
       roundWithDistances('old', new Date('2026-01-01'), [makeShot('3w', 300)]),
@@ -543,7 +543,50 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     ];
     const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
     expect(result).toEqual([
-      { club: '7i', distance: 140, date: new Date(2026, 1, 10), holeNumber: 1 },
+      { club: '7i', distance: 140, date: new Date(2026, 1, 10), holeNumber: 1, averageDistance: 140, shotCount: 5 },
+    ]);
+  });
+
+  it('computes average and shot count strictly over the last 5 rounds even when max is older', () => {
+    const rounds = [
+      // Round 6 (oldest within 10-round window, outside 5-round avg window)
+      roundWithDistances('r1', new Date(2026, 1, 1), [makeShot('7i', 180), makeShot('5i', 195)]),
+      // Last 5 rounds
+      roundWithDistances('r2', new Date(2026, 1, 2), [makeShot('7i', 140)]),
+      roundWithDistances('r3', new Date(2026, 1, 3), [makeShot('7i', 150)]),
+      roundWithDistances('r4', new Date(2026, 1, 4), [makeShot('7i', 150)]),
+      roundWithDistances('r5', new Date(2026, 1, 5), [makeShot('7i', 160)]),
+      roundWithDistances('r6', new Date(2026, 1, 6), [makeShot('7i', 150)]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    expect(result).toEqual([
+      // 5i was only hit in round 6 -> appears in max table, but averageDistance is null and shotCount is 0
+      { club: '5i', distance: 195, date: new Date(2026, 1, 1), holeNumber: 1, averageDistance: null, shotCount: 0 },
+      // 7i max is 180 from round 6, average over last 5 rounds is (140+150+150+160+150)/5 = 150 with 5 shots
+      { club: '7i', distance: 180, date: new Date(2026, 1, 1), holeNumber: 1, averageDistance: 150, shotCount: 5 },
+    ]);
+  });
+
+  it('sorts clubs in standard golf bag order (1W, 3W, 5h, 4i..9i, Pw, SD, 60)', () => {
+    const rounds = [
+      roundWithDistances('r1', new Date('2026-02-01'), [
+        makeShot('60', 65),
+        makeShot('7i', 150),
+        makeShot('1W', 235),
+        makeShot('SD', 85),
+        makeShot('5h', 185),
+        makeShot('Pw', 110),
+        makeShot('3W', 210),
+        makeShot('9i', 125),
+        makeShot('4i', 175),
+        makeShot('8i', 138),
+        makeShot('6i', 160),
+        makeShot('5i', 168),
+      ]),
+    ];
+    const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
+    expect(result.map(r => r.club)).toEqual([
+      '1W', '3W', '5h', '4i', '5i', '6i', '7i', '8i', '9i', 'Pw', 'SD', '60',
     ]);
   });
 
@@ -554,7 +597,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     ];
     const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
     expect(result).toEqual([
-      { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1 },
+      { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1, averageDistance: 140, shotCount: 1 },
     ]);
   });
 
@@ -574,7 +617,7 @@ describe('historicalMaxDistanceByClub (P-07)', () => {
     ];
     const result = historicalMaxDistanceByClub(rounds, COURSE_DATA);
     expect(result).toEqual([
-      { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1 },
+      { club: '7i', distance: 140, date: new Date('2026-02-01'), holeNumber: 1, averageDistance: 140, shotCount: 1 },
     ]);
   });
 });

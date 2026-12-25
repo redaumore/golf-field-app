@@ -162,13 +162,13 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
                     </div>
                 </div>
 
-                {/* Mayor distancia histórica por palo (últimas 10 rondas) */}
+                {/* Distancias por palo (máx últimas 10 rondas, prom últimas 5 rondas) */}
                 <div className="p-4 theme-card rounded-lg border-2 shadow-sm">
-                    <h3 className="text-sm font-bold uppercase tracking-wider theme-text-secondary mb-3">
-                        Mayor distancia por palo
+                    <h3 className="text-sm font-bold uppercase tracking-wider theme-text-secondary mb-1">
+                        Distancia por palo
                     </h3>
                     <div className="text-xs theme-text-tertiary mb-3">
-                        Últimas 10 rondas
+                        Máx. últimas 10 rondas · Prom. y golpes últimas 5 rondas
                     </div>
                     {historicalClubDistances.length === 0 ? (
                         <div className="text-xs theme-text-tertiary italic">
@@ -176,18 +176,32 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
                         </div>
                     ) : (
                         <div className="space-y-2">
+                            <div className="grid grid-cols-[1fr_auto_auto_auto] gap-3 px-2 text-[11px] font-bold uppercase tracking-wider theme-text-tertiary">
+                                <span>Palo</span>
+                                <span className="w-12 text-right">Prom</span>
+                                <span className="w-10 text-right">Golpes</span>
+                                <span className="w-12 text-right">Máx</span>
+                            </div>
                             {historicalClubDistances.map((item) => (
                                 <div
                                     key={item.club}
-                                    className="flex items-center justify-between p-2 rounded-lg theme-bg-tertiary"
+                                    className="grid grid-cols-[1fr_auto_auto_auto] gap-3 items-center p-2 rounded-lg theme-bg-tertiary"
                                 >
-                                    <div className="flex flex-col">
+                                    <div className="flex flex-col min-w-0">
                                         <span className="text-sm font-bold theme-text-primary">{item.club}</span>
-                                        <span className="text-xs theme-text-tertiary">
+                                        <span className="text-xs theme-text-tertiary truncate">
                                             {formatDate(item.date)} · Hoyo {item.holeNumber}
                                         </span>
                                     </div>
-                                    <span className="text-lg font-bold font-mono theme-text-primary">{item.distance}y</span>
+                                    <span className="w-12 text-right text-sm font-bold font-mono theme-text-primary">
+                                        {item.averageDistance !== null ? `${item.averageDistance}y` : '-'}
+                                    </span>
+                                    <span className="w-10 text-right text-xs font-mono theme-text-secondary">
+                                        {item.shotCount}
+                                    </span>
+                                    <span className="w-12 text-right text-base font-bold font-mono theme-text-primary">
+                                        {item.distance}y
+                                    </span>
                                 </div>
                             ))}
                         </div>
