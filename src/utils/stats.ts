@@ -612,3 +612,111 @@ export function suggestClubForDistance(
         shotCount: best.shotCount,
     };
 }
+
+export const FAIRWAY_GROUP_SIZE = 5;
+export const FAIRWAY_GROUP_COUNT = 3;
+
+export interface FairwayHitGroup {
+    groupNumber: number;
+    roundsCount: number;
+    hits: number;
+    opportunities: number;
+    percentage: number;
+    startDate: Date;
+    endDate: Date;
+}
+
+export interface FairwayHitProgression {
+    groups: FairwayHitGroup[];
+    totalRoundsConsidered: number;
+}
+
+interface RoundFairwaySummary {
+    hits: number;
+    opportunities: number;
+}
+
+function roundFairwayStats(round: Round, course?: Hole[]): RoundFairwaySummary | null {
+    const courseHoles = getCourseForRound(round, course);
+    const fairwayHoles = courseHoles.filter(hole => hole.par >= 4);
+
+    // Exclude legacy rounds that predate fairwayHit tracking on par 4+ tee shots.
+    const hasTrackedFairway = fairwayHoles.some(hole => {
+        const firstShot = round.scores[hole.number]?.approachShotsDetails?.[0];
+        return typeof firstShot?.fairwayHit === 'boolean';
+    });
+    if (!hasTrackedFairway) return null;
+
+    let hits = 0;
+    let opportunities = 0;
+
+    fairwayHoles.forEach(hole => {
+        const firstShot = round.scores[hole.number]?.approachShotsDetails?.[0];
+        if (typeof firstShot?.fairwayHit === 'boolean') {
+            opportunities += 1;
+            if (firstShot.fairwayHit) {
+                hits += 1;
+            }
+        } else if (firstShot?.club === 'LostBall') {
+            opportunities += 1;
+        }
+    });
+
+    if (opportunities === 0) return null;
+    return { hits, opportunities };
+}
+
+// Fairway hit progression across the last `groupCount` groups of `groupSize` rounds
+// (default: last 3 groups of 5 rounds = up to 15 rounds).
+// Only finished, complete 18-hole rounds with fairway tracking are considered.
+// Groups are chunked from newest rounds outward so the latest group always reflects
+// the most recent `groupSize` rounds, then returned oldest-to-newest for progression.
+export function fairwayHitProgression(
+    rounds: Round[],
+    course?: Hole[],
+    groupSize: number = FAIRWAY_GROUP_SIZE,
+    groupCount: number = FAIRWAY_GROUP_COUNT
+): FairwayHitProgression {
+    if (groupSize <= 0 || groupCount <= 0) {
+        return { groups: [], totalRoundsConsidered: 0 };
+    }
+
+    const eligible = rounds
+        .filter(round => round.isFinished && isCompleteRound(round, course))
+        .map(round => ({ round, summary: roundFairwayStats(round, course) }))
+        .filter((entry): entry is { round: Round; summary: RoundFairwaySummary } => entry.summary !== null);
+
+    const recent = [...eligible]
+        .sort((a, b) => b.round.date.getTime() - a.round.date.getTime())
+        .slice(0, groupSize * groupCount);
+
+    if (recent.length === 0) {
+        return { groups: [], totalRoundsConsidered: 0 };
+    }
+
+    const chunks: (typeof recent)[] = [];
+    for (let i = 0; i < recent.length && chunks.length < groupCount; i += groupSize) {
+        chunks.push(recent.slice(i, i + groupSize));
+    }
+
+    const chronologicalChunks = chunks.reverse();
+
+    const groups: FairwayHitGroup[] = chronologicalChunks.map((chunk, index) => {
+        const hits = chunk.reduce((sum, entry) => sum + entry.summary.hits, 0);
+        const opportunities = chunk.reduce((sum, entry) => sum + entry.summary.opportunities, 0);
+        return {
+            groupNumber: index + 1,
+            roundsCount: chunk.length,
+            hits,
+            opportunities,
+            percentage: roundToDecimal((hits / opportunities) * 100),
+            startDate: chunk[chunk.length - 1].round.date,
+            endDate: chunk[0].round.date,
+        };
+    });
+
+    return {
+        groups,
+        totalRoundsConsidered: recent.length,
+    };
+}

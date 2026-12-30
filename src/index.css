@@ -305,3 +305,29 @@ button {
 .theme-text-accent-yellow {
   color: var(--accent-yellow);
 }
+
+/* Fairway Hit Progression Bar */
+.fairway-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  border-radius: 1e5px;
+  background: var(--bg-primary);
+  box-shadow: inset 0 1px 2px var(--shadow);
+}
+
+.fairway-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.fairway-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill, var(--accent-green));
+  border-radius: 1e5px;
+  transition: inline-size 0.3s;
+}
+
+.fairway-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill, var(--accent-green));
+  border-radius: 1e5px;
+  transition: inline-size 0.3s;
+}

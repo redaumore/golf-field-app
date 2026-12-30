@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, computeOutlierBounds, historicalMaxDistanceByClub, suggestClubForDistance, MIN_SUGGESTION_DISTANCE } from '../stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, computeOutlierBounds, historicalMaxDistanceByClub, suggestClubForDistance, fairwayHitProgression, MIN_SUGGESTION_DISTANCE } from '../stats';
 import type { HistoricalClubDistance } from '../stats';
 import { COURSE_DATA } from '../../data/course';
 import type { HoleScore, Round, ShotDetail } from '../../types';
@@ -910,5 +910,178 @@ describe('suggestClubForDistance', () => {
       averageDistance: 150,
       shotCount: 3,
     });
+  });
+});
+
+describe('fairwayHitProgression', () => {
+  // Cabeza de Caballo (COURSE_DATA) has 14 holes with par >= 4 (all except holes 3, 6, 12, 16).
+  const roundWithFairways = (
+    id: string,
+    date: Date,
+    hits: number,
+    isFinished = true
+  ): Round => {
+    const scores = atParScores();
+    const par4PlusHoles = COURSE_DATA.filter(h => h.par >= 4);
+    par4PlusHoles.forEach((hole, idx) => {
+      scores[hole.number] = {
+        ...scores[hole.number],
+        approachShotsDetails: [
+          { club: '1w', timestamp: date.getTime(), fairwayHit: idx < hits },
+        ],
+      };
+    });
+    return makeRound(id, date, scores, isFinished);
+  };
+
+  it('returns empty groups when there are no rounds', () => {
+    expect(fairwayHitProgression([], COURSE_DATA)).toEqual({
+      groups: [],
+      totalRoundsConsidered: 0,
+    });
+  });
+
+  it('excludes legacy rounds without fairwayHit tracking, unfinished rounds, and partial rounds', () => {
+    const legacy = makeRound('legacy', new Date('2026-01-01'), atParScores(), true);
+    const unfinished = roundWithFairways('unfinished', new Date('2026-01-02'), 14, false);
+
+    const partialScores: Record<number, HoleScore> = {};
+    COURSE_DATA.slice(0, 9).forEach(hole => {
+      partialScores[hole.number] = {
+        holeNumber: hole.number,
+        approachShots: hole.par - 1,
+        putts: 1,
+        approachShotsDetails: hole.par >= 4
+          ? [{ club: '1w', timestamp: Date.now(), fairwayHit: true }]
+          : undefined,
+      };
+    });
+    const partial = makeRound('partial', new Date('2026-01-03'), partialScores, true);
+    const valid = roundWithFairways('valid', new Date('2026-01-04'), 7, true);
+
+    const result = fairwayHitProgression([legacy, unfinished, partial, valid], COURSE_DATA);
+    expect(result.totalRoundsConsidered).toBe(1);
+    expect(result.groups).toEqual([
+      {
+        groupNumber: 1,
+        roundsCount: 1,
+        hits: 7,
+        opportunities: 14,
+        percentage: 50,
+        startDate: new Date('2026-01-04'),
+        endDate: new Date('2026-01-04'),
+      },
+    ]);
+  });
+
+  it('ignores par 3 holes and counts LostBall tee shots on par 4+ as misses when round has fairway tracking', () => {
+    const scores = atParScores();
+    // Hole 1 (par 4): fairway hit
+    scores[1] = { ...scores[1], approachShotsDetails: [{ club: '1w', timestamp: 1, fairwayHit: true }] };
+    // Hole 2 (par 4): LostBall off the tee (fairwayHit undefined) -> counts as missed fairway
+    scores[2] = { ...scores[2], approachShotsDetails: [{ club: 'LostBall', timestamp: 2 }] };
+    // Hole 3 (par 3): even if fairwayHit were set, par 3 is excluded
+    scores[3] = { ...scores[3], approachShotsDetails: [{ club: '7i', timestamp: 3, fairwayHit: true }] };
+
+    const round = makeRound('r1', new Date('2026-02-01'), scores, true);
+    const result = fairwayHitProgression([round], COURSE_DATA);
+    expect(result.groups[0]).toMatchObject({
+      hits: 1,
+      opportunities: 2,
+      percentage: 50,
+    });
+  });
+
+  it('chunks newest-first so the latest group always has 5 rounds, and returns groups oldest-to-newest', () => {
+    // 7 rounds: oldest 2 (r1, r2) with 0/14 hits (0%), latest 5 (r3..r7) with 7/14 hits (50%).
+    const rounds = [
+      roundWithFairways('r1', new Date('2026-01-01'), 0),
+      roundWithFairways('r2', new Date('2026-01-02'), 0),
+      roundWithFairways('r3', new Date('2026-01-03'), 7),
+      roundWithFairways('r4', new Date('2026-01-04'), 7),
+      roundWithFairways('r5', new Date('2026-01-05'), 7),
+      roundWithFairways('r6', new Date('2026-01-06'), 7),
+      roundWithFairways('r7', new Date('2026-01-07'), 7),
+    ];
+
+    const result = fairwayHitProgression(rounds, COURSE_DATA);
+    expect(result.totalRoundsConsidered).toBe(7);
+    expect(result.groups).toEqual([
+      {
+        groupNumber: 1,
+        roundsCount: 2,
+        hits: 0,
+        opportunities: 28,
+        percentage: 0,
+        startDate: new Date('2026-01-01'),
+        endDate: new Date('2026-01-02'),
+      },
+      {
+        groupNumber: 2,
+        roundsCount: 5,
+        hits: 35,
+        opportunities: 70,
+        percentage: 50,
+        startDate: new Date('2026-01-03'),
+        endDate: new Date('2026-01-07'),
+      },
+    ]);
+  });
+
+  it('groups the last 15 rounds into 3 groups of 5 and excludes older rounds', () => {
+    // 18 rounds total:
+    // - 3 oldest (day 1..3): 14/14 hits (100%) -> must be excluded!
+    // - Group 1 (day 4..8): 4/14 hits per round -> 20/70 = 28.6%
+    // - Group 2 (day 9..13): 7/14 hits per round -> 35/70 = 50%
+    // - Group 3 (day 14..18): 10/14 hits per round -> 50/70 = 71.4%
+    const rounds: Round[] = [
+      ...Array.from({ length: 3 }, (_, i) =>
+        roundWithFairways(`old-${i}`, new Date(2026, 0, i + 1), 14)
+      ),
+      ...Array.from({ length: 5 }, (_, i) =>
+        roundWithFairways(`g1-${i}`, new Date(2026, 0, i + 4), 4)
+      ),
+      ...Array.from({ length: 5 }, (_, i) =>
+        roundWithFairways(`g2-${i}`, new Date(2026, 0, i + 9), 7)
+      ),
+      ...Array.from({ length: 5 }, (_, i) =>
+        roundWithFairways(`g3-${i}`, new Date(2026, 0, i + 14), 10)
+      ),
+    ];
+
+    // Shuffle input order to verify sorting by date
+    const shuffled = [...rounds].reverse();
+    const result = fairwayHitProgression(shuffled, COURSE_DATA);
+
+    expect(result.totalRoundsConsidered).toBe(15);
+    expect(result.groups).toEqual([
+      {
+        groupNumber: 1,
+        roundsCount: 5,
+        hits: 20,
+        opportunities: 70,
+        percentage: 28.6,
+        startDate: new Date(2026, 0, 4),
+        endDate: new Date(2026, 0, 8),
+      },
+      {
+        groupNumber: 2,
+        roundsCount: 5,
+        hits: 35,
+        opportunities: 70,
+        percentage: 50,
+        startDate: new Date(2026, 0, 9),
+        endDate: new Date(2026, 0, 13),
+      },
+      {
+        groupNumber: 3,
+        roundsCount: 5,
+        hits: 50,
+        opportunities: 70,
+        percentage: 71.4,
+        startDate: new Date(2026, 0, 14),
+        endDate: new Date(2026, 0, 18),
+      },
+    ]);
   });
 });

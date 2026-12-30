@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Menu, CloudUpload, CloudDownload } from 'lucide-react';
+import { ArrowLeft, Menu, CloudUpload, CloudDownload, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { APP_VERSION } from '../constants/version';
-import type { HandicapBreakdown, HistoricalClubDistance, LostBallsAverage } from '../utils/stats';
+import type { FairwayHitProgression, HandicapBreakdown, HistoricalClubDistance, LostBallsAverage } from '../utils/stats';
 import type { GolfClub } from '../types';
 import { BagManager } from './BagManager';
 import { db } from '../db/database';
@@ -16,6 +16,7 @@ interface ProfileProps {
     breakdown: HandicapBreakdown;
     roundsCount: number;
     lostBallsAverage: LostBallsAverage | null;
+    fairwayProgression: FairwayHitProgression;
     historicalClubDistances: HistoricalClubDistance[];
     bag: GolfClub[];
     onAddClub: (club: GolfClub) => void;
@@ -26,7 +27,7 @@ interface ProfileProps {
     onBack: () => void;
 }
 
-export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsCount, lostBallsAverage, historicalClubDistances, bag, onAddClub, onRemoveClub, onMoveClub, onNameChange, onMenuClick, onBack }) => {
+export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsCount, lostBallsAverage, fairwayProgression, historicalClubDistances, bag, onAddClub, onRemoveClub, onMoveClub, onNameChange, onMenuClick, onBack }) => {
     const [backupStatus, setBackupStatus] = useState<string | null>(null);
     const [isBackingUp, setIsBackingUp] = useState(false);
 
@@ -63,6 +64,33 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
 
     const formatDate = (date: Date): string =>
         date.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+
+    const formatShortDate = (date: Date): string =>
+        date.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+
+    const formatDateRange = (startDate: Date, endDate: Date): string => {
+        const start = formatShortDate(startDate);
+        const end = formatShortDate(endDate);
+        return start === end ? start : `${start} – ${end}`;
+    };
+
+    const getFairwayGroupLabel = (index: number, totalGroups: number, roundsInGroup: number): string => {
+        const fromEnd = totalGroups - 1 - index;
+        if (fromEnd === 0) {
+            return roundsInGroup === 1 ? 'Última ronda' : `Últimas ${roundsInGroup} rondas`;
+        }
+        if (fromEnd === 1) {
+            return roundsInGroup === 1 ? 'Anterior (1 ronda)' : `Anteriores ${roundsInGroup} rondas`;
+        }
+        return roundsInGroup === 1 ? 'Previa (1 ronda)' : `Previas ${roundsInGroup} rondas`;
+    };
+
+    const fairwayGroups = fairwayProgression.groups;
+    const latestFairwayGroup = fairwayGroups.length > 0 ? fairwayGroups[fairwayGroups.length - 1] : null;
+    const prevFairwayGroup = fairwayGroups.length >= 2 ? fairwayGroups[fairwayGroups.length - 2] : null;
+    const fairwayDelta = latestFairwayGroup && prevFairwayGroup
+        ? Math.round((latestFairwayGroup.percentage - prevFairwayGroup.percentage) * 10) / 10
+        : null;
 
     return (
         <div className="flex flex-col h-screen w-full theme-bg-primary theme-text-primary fixed inset-0">
@@ -161,6 +189,101 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
                             : `${lostBallsAverage.totalLostBalls} bolas perdidas en tus últimas ${lostBallsAverage.roundsConsidered} rondas`}
                     </div>
                 </div>
+
+                {/* Progresión de Fairways Hit (últimos 3 grupos de 5 rondas) */}
+                <article className="p-4 theme-card rounded-lg border-2 shadow-sm">
+                    <h3 className="text-sm font-bold uppercase tracking-wider theme-text-secondary mb-1">
+                        Fairways Hit
+                    </h3>
+                    <div className="text-xs theme-text-tertiary mb-3">
+                        Progresión en los últimos 3 grupos de 5 rondas (hasta 15 rondas)
+                    </div>
+                    {latestFairwayGroup === null ? (
+                        <>
+                            <div className="text-4xl font-black theme-text-tertiary">-</div>
+                            <div className="text-xs theme-text-tertiary mt-1">
+                                Necesitás rondas finalizadas con Fairway Hit registrado para ver tu progresión
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <div className="flex items-baseline gap-3">
+                                <div className="text-4xl font-black">
+                                    {latestFairwayGroup.percentage.toFixed(1)}%
+                                </div>
+                                {fairwayDelta !== null && (
+                                    <span
+                                        className={`inline-flex items-center gap-1 text-xs font-bold ${
+                                            fairwayDelta > 0
+                                                ? 'theme-text-accent-green'
+                                                : fairwayDelta < 0
+                                                    ? 'theme-text-accent-red'
+                                                    : 'theme-text-tertiary'
+                                        }`}
+                                    >
+                                        {fairwayDelta > 0 ? (
+                                            <TrendingUp size={14} aria-hidden="true" />
+                                        ) : fairwayDelta < 0 ? (
+                                            <TrendingDown size={14} aria-hidden="true" />
+                                        ) : (
+                                            <Minus size={14} aria-hidden="true" />
+                                        )}
+                                        {fairwayDelta > 0 ? `+${fairwayDelta.toFixed(1)}%` : `${fairwayDelta.toFixed(1)}%`} vs. bloque anterior
+                                    </span>
+                                )}
+                            </div>
+                            <div className="text-xs theme-text-tertiary mt-1">
+                                {latestFairwayGroup.hits} de {latestFairwayGroup.opportunities} fairways en{' '}
+                                {latestFairwayGroup.roundsCount === 1
+                                    ? 'tu última ronda'
+                                    : `tus últimas ${latestFairwayGroup.roundsCount} rondas`}
+                            </div>
+
+                            <div className="mt-4 space-y-2.5">
+                                {fairwayGroups.map((group, index) => {
+                                    const isLatest = index === fairwayGroups.length - 1;
+                                    const label = getFairwayGroupLabel(index, fairwayGroups.length, group.roundsCount);
+                                    const fillStyle = {
+                                        '--progress-bar-fill': isLatest ? 'var(--accent-green)' : 'var(--accent-blue)',
+                                    } as React.CSSProperties;
+
+                                    return (
+                                        <div
+                                            key={group.groupNumber}
+                                            className="p-2.5 rounded-lg theme-bg-tertiary"
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex flex-col min-w-0">
+                                                    <span className="text-sm font-bold theme-text-primary">
+                                                        {label}
+                                                    </span>
+                                                    <span className="text-xs theme-text-tertiary">
+                                                        {formatDateRange(group.startDate, group.endDate)}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-baseline gap-2 shrink-0">
+                                                    <span className="text-xs font-mono theme-text-tertiary">
+                                                        {group.hits}/{group.opportunities}
+                                                    </span>
+                                                    <span className="text-lg font-bold font-mono theme-text-primary">
+                                                        {group.percentage.toFixed(1)}%
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <progress
+                                                className="fairway-progress w-full h-2 mt-2 block"
+                                                value={group.percentage}
+                                                max={100}
+                                                style={fillStyle}
+                                                aria-label={`${label}: ${group.percentage.toFixed(1)}% fairways hit`}
+                                            />
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </>
+                    )}
+                </article>
 
                 {/* Distancias por palo (máx últimas 10 rondas, prom últimas 5 rondas) */}
                 <div className="p-4 theme-card rounded-lg border-2 shadow-sm">
