@@ -15,7 +15,7 @@ import { calculateRelativeScore } from './utils/score';
 import { AppMenu } from './components/AppMenu';
 import { DrivingRange } from './components/DrivingRange';
 import { Profile } from './components/Profile';
-import { calculateHandicapBreakdown, averageLostBalls, historicalMaxDistanceByClub, fairwayHitProgression } from './utils/stats';
+import { calculateHandicapBreakdown, calculateHandicapHistory, averageLostBalls, historicalMaxDistanceByClub, fairwayHitProgression } from './utils/stats';
 import { addClubToBag, removeClubFromBag, normalizeBag, moveClub, DEFAULT_BAG } from './utils/bag';
 
 const STORAGE_KEY = 'golf-app-rounds';
@@ -722,6 +722,7 @@ function App() {
 
   const completedRoundsCount = rounds.filter(r => r.isFinished).length;
   const handicapBreakdown = calculateHandicapBreakdown(rounds);
+  const handicapHistory = calculateHandicapHistory(rounds);
   const lostBallsAverage = averageLostBalls(rounds);
   const fairwayProgression = fairwayHitProgression(rounds);
   const historicalClubDistances = historicalMaxDistanceByClub(rounds);
@@ -795,6 +796,7 @@ function App() {
         <Profile
           playerName={playerName}
           breakdown={handicapBreakdown}
+          handicapHistory={handicapHistory}
           roundsCount={completedRoundsCount}
           lostBallsAverage={lostBallsAverage}
           fairwayProgression={fairwayProgression}

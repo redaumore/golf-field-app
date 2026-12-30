@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Menu, CloudUpload, CloudDownload, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { APP_VERSION } from '../constants/version';
-import type { FairwayHitProgression, HandicapBreakdown, HistoricalClubDistance, LostBallsAverage } from '../utils/stats';
+import type { FairwayHitProgression, HandicapBreakdown, HandicapHistoryPoint, HistoricalClubDistance, LostBallsAverage } from '../utils/stats';
 import type { GolfClub } from '../types';
 import { BagManager } from './BagManager';
+import { HandicapEvolutionChart } from './HandicapEvolutionChart';
 import { db } from '../db/database';
 import {
     backupToGoogleDrive,
@@ -14,6 +15,7 @@ import {
 interface ProfileProps {
     playerName: string;
     breakdown: HandicapBreakdown;
+    handicapHistory: HandicapHistoryPoint[];
     roundsCount: number;
     lostBallsAverage: LostBallsAverage | null;
     fairwayProgression: FairwayHitProgression;
@@ -27,7 +29,7 @@ interface ProfileProps {
     onBack: () => void;
 }
 
-export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsCount, lostBallsAverage, fairwayProgression, historicalClubDistances, bag, onAddClub, onRemoveClub, onMoveClub, onNameChange, onMenuClick, onBack }) => {
+export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, handicapHistory, roundsCount, lostBallsAverage, fairwayProgression, historicalClubDistances, bag, onAddClub, onRemoveClub, onMoveClub, onNameChange, onMenuClick, onBack }) => {
     const [backupStatus, setBackupStatus] = useState<string | null>(null);
     const [isBackingUp, setIsBackingUp] = useState(false);
 
@@ -148,6 +150,7 @@ export const Profile: React.FC<ProfileProps> = ({ playerName, breakdown, roundsC
                             ? 'Necesitás al menos 3 rondas de 18 hoyos para calcular tu Hándicap Índice (WHS)'
                             : `Índice WHS — promedio de tus mejores ${breakdown.usedCount} diferenciales de tus últimas ${breakdown.rounds.length} rondas de 18 hoyos`}
                     </div>
+                    <HandicapEvolutionChart history={handicapHistory} />
                     {breakdown.rounds.length > 0 && (
                         <div className="mt-4 space-y-2">
                             {breakdown.rounds.map((round) => (

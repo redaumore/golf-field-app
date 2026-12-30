@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Profile } from '../Profile';
-import type { FairwayHitProgression } from '../../utils/stats';
+import type { FairwayHitProgression, HandicapHistoryPoint } from '../../utils/stats';
 
-const renderProfile = (fairwayProgression: FairwayHitProgression) =>
+const renderProfile = (
+  fairwayProgression: FairwayHitProgression,
+  handicapHistory: HandicapHistoryPoint[] = []
+) =>
   render(
     <Profile
       playerName="Rolando"
@@ -14,6 +18,7 @@ const renderProfile = (fairwayProgression: FairwayHitProgression) =>
         averageDifferential: null,
         adjustment: 0,
       }}
+      handicapHistory={handicapHistory}
       roundsCount={15}
       lostBallsAverage={{ average: 1.4, roundsConsidered: 5, totalLostBalls: 7 }}
       fairwayProgression={fairwayProgression}
@@ -117,5 +122,62 @@ describe('Profile Fairways Hit progression', () => {
     });
 
     expect(screen.getByText('-10.0% vs. bloque anterior')).toBeInTheDocument();
+  });
+});
+
+describe('Profile Handicap evolution chart', () => {
+  it('hides the chart when handicap history is empty', () => {
+    renderProfile({ groups: [], totalRoundsConsidered: 0 }, []);
+
+    expect(screen.queryByText('Evolución por ronda')).not.toBeInTheDocument();
+  });
+
+  it('renders the evolution chart and lets the user step across rounds', async () => {
+    const user = userEvent.setup();
+    const history: HandicapHistoryPoint[] = [
+      {
+        roundId: 'r3',
+        date: new Date(2026, 2, 1),
+        roundNumber: 3,
+        handicap: 15.0,
+        grossScore: 90,
+        adjustedGrossScore: 88,
+        differential: 15.0,
+      },
+      {
+        roundId: 'r4',
+        date: new Date(2026, 2, 15),
+        roundNumber: 4,
+        handicap: 13.5,
+        grossScore: 87,
+        adjustedGrossScore: 87,
+        differential: 13.5,
+      },
+      {
+        roundId: 'r5',
+        date: new Date(2026, 3, 1),
+        roundNumber: 5,
+        handicap: 12.4,
+        grossScore: 85,
+        adjustedGrossScore: 85,
+        differential: 12.4,
+      },
+    ];
+
+    renderProfile({ groups: [], totalRoundsConsidered: 0 }, history);
+
+    expect(screen.getByText('Evolución por ronda')).toBeInTheDocument();
+    expect(screen.getByText('-2.6 desde R3')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /Evolución del hándicap desde ronda 3/i })).toBeInTheDocument();
+    expect(screen.getByText(/Bruto 85/)).toBeInTheDocument();
+    expect(screen.getByText(/Mín 12\.4 · Máx 15\.0 · 3 rondas calculadas/)).toBeInTheDocument();
+
+    const prevBtn = screen.getByRole('button', { name: 'Ronda anterior' });
+    const nextBtn = screen.getByRole('button', { name: 'Ronda siguiente' });
+    expect(nextBtn).toBeDisabled();
+
+    await user.click(prevBtn);
+    expect(screen.getByText(/Bruto 87/)).toBeInTheDocument();
+    expect(nextBtn).toBeEnabled();
   });
 });

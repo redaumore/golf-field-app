@@ -261,13 +261,19 @@ function isCompleteRound(round: Round, course?: Hole[]): boolean {
     });
 }
 
+// Complete 18-hole rounds from courses eligible for WHS handicap calculation.
+function handicapEligibleRounds(rounds: Round[], course?: Hole[]): Round[] {
+    return rounds.filter(
+        r => (!r.courseId || !HANDICAP_EXCLUDED_COURSE_IDS.includes(r.courseId)) && isCompleteRound(r, course)
+    );
+}
+
 export function calculateHandicapBreakdown(
     rounds: Round[],
     course?: Hole[],
     options: HandicapCalculationOptions = {}
 ): HandicapBreakdown {
-    const eligibleRounds = rounds.filter(r => !r.courseId || !HANDICAP_EXCLUDED_COURSE_IDS.includes(r.courseId));
-    const complete = eligibleRounds.filter(r => isCompleteRound(r, course));
+    const complete = handicapEligibleRounds(rounds, course);
     const slopeRating = options.slopeRating ?? WHS_SLOPE_DEFAULT;
     const pcc = options.pcc ?? WHS_PCC_DEFAULT;
     const maxRounds = options.maxRounds ?? WHS_MAX_ROUNDS;
@@ -324,6 +330,52 @@ export function calculateEstimatedHandicap(
     options: HandicapCalculationOptions = {}
 ): number | null {
     return calculateHandicapBreakdown(rounds, course, options).handicap;
+}
+
+export interface HandicapHistoryPoint {
+    roundId: string;
+    date: Date;
+    roundNumber: number;
+    handicap: number;
+    grossScore: number;
+    adjustedGrossScore: number;
+    differential: number;
+}
+
+// Chronological evolution of estimated WHS handicap after each eligible round played.
+// Excludes incomplete rounds and courses in HANDICAP_EXCLUDED_COURSE_IDS.
+export function calculateHandicapHistory(
+    rounds: Round[],
+    course?: Hole[],
+    options: HandicapCalculationOptions = {}
+): HandicapHistoryPoint[] {
+    const chronological = [...handicapEligibleRounds(rounds, course)].sort(
+        (a, b) => a.date.getTime() - b.date.getTime()
+    );
+
+    const history: HandicapHistoryPoint[] = [];
+
+    for (let i = 0; i < chronological.length; i++) {
+        const round = chronological[i];
+        const prefix = chronological.slice(0, i + 1);
+        const breakdown = calculateHandicapBreakdown(prefix, course, options);
+        if (breakdown.handicap === null) continue;
+
+        const detail = breakdown.rounds.find(d => d.id === round.id);
+        if (!detail) continue;
+
+        history.push({
+            roundId: round.id,
+            date: round.date,
+            roundNumber: i + 1,
+            handicap: breakdown.handicap,
+            grossScore: detail.grossScore,
+            adjustedGrossScore: detail.adjustedGrossScore,
+            differential: detail.differential,
+        });
+    }
+
+    return history;
 }
 
 // ==== P-06 / P-07: cross-round aggregates for the player profile ====

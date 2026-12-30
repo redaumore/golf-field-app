@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, scoreDifferential, adjustedGrossScore, averageLostBalls, computeOutlierBounds, historicalMaxDistanceByClub, suggestClubForDistance, fairwayHitProgression, MIN_SUGGESTION_DISTANCE } from '../stats';
+import { countLostBalls, maxDistanceByClub, clubDistanceStatsByRound, validShotsSummary, calculateEstimatedHandicap, calculateHandicapBreakdown, calculateHandicapHistory, scoreDifferential, adjustedGrossScore, averageLostBalls, computeOutlierBounds, historicalMaxDistanceByClub, suggestClubForDistance, fairwayHitProgression, MIN_SUGGESTION_DISTANCE } from '../stats';
 import type { HistoricalClubDistance } from '../stats';
 import { COURSE_DATA } from '../../data/course';
 import type { HoleScore, Round, ShotDetail } from '../../types';
@@ -1083,5 +1083,78 @@ describe('fairwayHitProgression', () => {
         endDate: new Date(2026, 0, 18),
       },
     ]);
+  });
+});
+
+describe('calculateHandicapHistory', () => {
+  it('returns empty array when fewer than 3 eligible 18-hole rounds exist', () => {
+    const rounds = [
+      overParRound('r1', new Date('2026-01-01'), 12),
+      overParRound('r2', new Date('2026-01-05'), 10),
+    ];
+    expect(calculateHandicapHistory(rounds, COURSE_DATA)).toEqual([]);
+  });
+
+  it('computes chronological handicap progression starting at round 3 and matches current handicap at the end', () => {
+    const rounds = [
+      overParRound('r1', new Date('2026-01-01'), 14),
+      overParRound('r2', new Date('2026-01-05'), 12),
+      overParRound('r3', new Date('2026-01-10'), 10), // best 1 (10) - 2 = 8
+      overParRound('r4', new Date('2026-01-15'), 8),  // best 1 (8) - 1 = 7
+      overParRound('r5', new Date('2026-01-20'), 6),  // best 1 (6) - 0 = 6
+    ];
+
+    // Shuffled order to verify chronological sorting
+    const history = calculateHandicapHistory([rounds[3], rounds[0], rounds[4], rounds[1], rounds[2]], COURSE_DATA);
+
+    expect(history.map(p => ({
+      roundId: p.roundId,
+      roundNumber: p.roundNumber,
+      handicap: p.handicap,
+      differential: p.differential,
+    }))).toEqual([
+      { roundId: 'r3', roundNumber: 3, handicap: 8, differential: 10 },
+      { roundId: 'r4', roundNumber: 4, handicap: 7, differential: 8 },
+      { roundId: 'r5', roundNumber: 5, handicap: 6, differential: 6 },
+    ]);
+
+    expect(history[history.length - 1].handicap).toBe(
+      calculateEstimatedHandicap(rounds, COURSE_DATA)
+    );
+  });
+
+  it('excludes Goodyear Golf Club (courseId "4") and incomplete rounds from the timeline and calculation', () => {
+    const partialScores: Record<number, HoleScore> = {};
+    COURSE_DATA.slice(0, 9).forEach(hole => {
+      partialScores[hole.number] = { holeNumber: hole.number, approachShots: hole.par - 1, putts: 1 };
+    });
+    const partial = makeRound('partial', new Date('2026-01-03'), partialScores, true);
+    const goodyear = { ...overParRound('gy', new Date('2026-01-08'), 2), courseId: '4' };
+
+    const validRounds = [
+      overParRound('r1', new Date('2026-01-01'), 14),
+      overParRound('r2', new Date('2026-01-05'), 12),
+      overParRound('r3', new Date('2026-01-10'), 10),
+    ];
+
+    const history = calculateHandicapHistory([...validRounds, partial, goodyear], COURSE_DATA);
+
+    expect(history).toHaveLength(1);
+    expect(history[0].roundId).toBe('r3');
+    expect(history[0].roundNumber).toBe(3);
+    expect(history[0].handicap).toBe(8);
+  });
+
+  it('applies the 20-round WHS sliding window as new rounds are added', () => {
+    // Rounds 1..20 with differentials 1..20 -> at round 20, best 8 are 1..8 (avg 4.5)
+    // Round 21 with differential 0 -> window is rounds 2..21 (differentials 2..20 and 0) -> best 8 are 0,2..8 (avg 35/8 = 4.4)
+    const rounds = Array.from({ length: 21 }, (_, i) =>
+      overParRound(`r${i + 1}`, new Date(2026, 0, i + 1), i === 20 ? 0 : i + 1)
+    );
+
+    const history = calculateHandicapHistory(rounds, COURSE_DATA);
+    expect(history).toHaveLength(19); // rounds 3..21
+    expect(history[history.length - 2].handicap).toBe(4.5);
+    expect(history[history.length - 1].handicap).toBe(4.4);
   });
 });
